@@ -85,7 +85,7 @@ describe('SchemaContextService', () => {
 
   it('returns all tables from top-2 selected schemas when schema embeddings are available', async () => {
     const postgresQuery = jest.fn().mockImplementation((sql: string) => {
-      if (sql.includes('SELECT 1 AS available FROM report_schema_embeddings')) {
+      if (sql.includes('SELECT 1 AS available FROM public.report_schema_embeddings')) {
         return Promise.resolve({ rows: [{ available: 1 }] });
       }
 
@@ -112,10 +112,10 @@ describe('SchemaContextService', () => {
 
     expect(embeddingCreate).toHaveBeenCalledTimes(1);
     expect(postgresQuery).toHaveBeenCalledWith(
-      expect.stringContaining('SELECT 1 AS available FROM report_schema_embeddings'),
+      expect.stringContaining('SELECT 1 AS available FROM public.report_schema_embeddings'),
     );
     expect(postgresQuery).toHaveBeenCalledWith(
-      expect.stringContaining('FROM report_schema_embeddings'),
+      expect.stringContaining('FROM public.report_schema_embeddings'),
       [expect.arrayContaining(['academic', 'spider_meta', 'world']), expect.any(String), 8, expect.any(String)],
     );
     expect(scopedTables.map((table) => table.tableFqn)).toEqual([
@@ -127,7 +127,7 @@ describe('SchemaContextService', () => {
 
   it('falls back to all schemas and skips prompt embedding when schema embeddings are empty', async () => {
     const postgresQuery = jest.fn().mockImplementation((sql: string) => {
-      if (sql.includes('SELECT 1 AS available FROM report_schema_embeddings')) {
+      if (sql.includes('SELECT 1 AS available FROM public.report_schema_embeddings')) {
         return Promise.resolve({ rows: [] });
       }
 
@@ -153,7 +153,7 @@ describe('SchemaContextService', () => {
 
   it('falls back to all schemas when embeddings table is missing', async () => {
     const postgresQuery = jest.fn().mockImplementation((sql: string) => {
-      if (sql.includes('SELECT 1 AS available FROM report_schema_embeddings')) {
+      if (sql.includes('SELECT 1 AS available FROM public.report_schema_embeddings')) {
         return Promise.reject({ code: '42P01', message: 'relation does not exist' });
       }
 

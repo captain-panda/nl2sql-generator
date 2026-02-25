@@ -29,6 +29,7 @@ interface SchemaDescriptor {
 
 const SCHEMA_SELECTION_TOP_K = 2;
 const SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS = 60_000;
+const SCHEMA_EMBEDDINGS_TABLE_FQN = 'public.report_schema_embeddings';
 
 @Injectable()
 export class SchemaContextService implements OnModuleInit {
@@ -170,7 +171,7 @@ export class SchemaContextService implements OnModuleInit {
     const existingRows = await this.postgresService.query<ExistingEmbeddingMetadataRow>(
       `
         SELECT schema_name, metadata_hash
-        FROM report_schema_embeddings
+        FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN}
         WHERE schema_name = ANY($1::text[])
       `,
       [schemaNames],
@@ -215,7 +216,7 @@ export class SchemaContextService implements OnModuleInit {
 
         await this.postgresService.query(
           `
-            INSERT INTO report_schema_embeddings (
+            INSERT INTO ${SCHEMA_EMBEDDINGS_TABLE_FQN} (
               schema_name,
               description,
               metadata_hash,
@@ -242,7 +243,7 @@ export class SchemaContextService implements OnModuleInit {
 
     await this.postgresService.query(
       `
-        DELETE FROM report_schema_embeddings
+        DELETE FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN}
         WHERE NOT (schema_name = ANY($1::text[]))
       `,
       [schemaNames],
@@ -261,7 +262,7 @@ export class SchemaContextService implements OnModuleInit {
     await this.postgresService.query('CREATE EXTENSION IF NOT EXISTS vector');
 
     await this.postgresService.query(`
-      CREATE TABLE IF NOT EXISTS report_schema_embeddings (
+      CREATE TABLE IF NOT EXISTS ${SCHEMA_EMBEDDINGS_TABLE_FQN} (
         schema_name text PRIMARY KEY,
         description text NOT NULL,
         metadata_hash text NOT NULL,
@@ -272,7 +273,7 @@ export class SchemaContextService implements OnModuleInit {
 
     await this.postgresService.query(`
       CREATE INDEX IF NOT EXISTS idx_report_schema_embeddings_embedding
-      ON report_schema_embeddings
+      ON ${SCHEMA_EMBEDDINGS_TABLE_FQN}
       USING ivfflat (embedding vector_cosine_ops)
       WITH (lists = 100)
     `);
@@ -318,7 +319,7 @@ export class SchemaContextService implements OnModuleInit {
       const rows = await this.postgresService.query<SchemaEmbeddingRow>(
         `
           SELECT schema_name, COALESCE(description, $4) AS description
-          FROM report_schema_embeddings
+          FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN}
           WHERE schema_name = ANY($1::text[])
           ORDER BY embedding <=> $2::vector
           LIMIT $3
@@ -386,7 +387,7 @@ export class SchemaContextService implements OnModuleInit {
 
     try {
       const result = await this.postgresService.query<{ available: number }>(
-        'SELECT 1 AS available FROM report_schema_embeddings LIMIT 1',
+        `SELECT 1 AS available FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN} LIMIT 1`,
       );
       const available = result.rows.length > 0;
       this.schemaEmbeddingAvailabilityCache = {
@@ -396,7 +397,7 @@ export class SchemaContextService implements OnModuleInit {
 
       if (!available) {
         this.logger.warn(
-          'Schema selection fallback [no_embeddings_seeded]: report_schema_embeddings is empty.',
+          `Schema selection fallback [no_embeddings_seeded]: ${SCHEMA_EMBEDDINGS_TABLE_FQN} is empty.`,
         );
       }
 
@@ -408,7 +409,7 @@ export class SchemaContextService implements OnModuleInit {
           expiresAtMs: now + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
         };
         this.logger.warn(
-          'Schema selection fallback [embedding_table_missing]: report_schema_embeddings not found.',
+          `Schema selection fallback [embedding_table_missing]: ${SCHEMA_EMBEDDINGS_TABLE_FQN} not found.`,
         );
         return false;
       }

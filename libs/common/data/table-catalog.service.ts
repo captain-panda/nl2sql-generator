@@ -21,7 +21,7 @@ interface ColumnDescriptor {
 @Injectable()
 export class TableCatalogService {
   private readonly logger = new Logger(TableCatalogService.name);
-  private readonly cacheTtlMs = 5 * 60 * 1000;
+  private readonly cacheTtlMs = 24 * 60 * 60 * 1000; // Daily refresh of the schema
 
   private cachedTables: SchemaContextTable[] = [];
   private cacheExpiresAtMs = 0;
