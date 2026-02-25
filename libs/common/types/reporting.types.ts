@@ -1,28 +1,3 @@
-export type ReportJobStatus =
-  | 'QUEUED'
-  | 'ACTIVE'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'NOT_FOUND';
-
-export interface ReportCreateResponse {
-  jobId: string;
-  status: 'QUEUED';
-}
-
-export interface ReportStatusResponse {
-  jobId: string;
-  status: ReportJobStatus;
-  errorMessage: string | null;
-  result: ReportResult | null;
-}
-
-export interface ReportJobPayload {
-  jobId: string;
-  prompt: string;
-  title?: string;
-}
-
 export interface ReportResult {
   summary: string;
   sql: string;
@@ -30,11 +5,17 @@ export interface ReportResult {
   rows: Array<Record<string, unknown>>;
 }
 
-export type ReportJobResult = ReportResult;
+export interface ReportExecuteResponse {
+  status: 'COMPLETED';
+  result: ReportResult;
+}
 
-export interface SchemaContextView {
-  viewName: string;
+export interface SchemaContextTable {
+  tableFqn: string;
+  schemaName: string;
+  tableName: string;
   description: string;
+  columns: string[];
 }
 
 export interface AgentSqlOutput {

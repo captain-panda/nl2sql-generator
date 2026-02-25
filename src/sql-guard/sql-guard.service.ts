@@ -13,7 +13,7 @@ export class SqlGuardService {
 
   constructor(private readonly envService: EnvService) {}
 
-  validateAndNormalize(sql: string, allowlistedViews: string[]): string {
+  validateAndNormalize(sql: string, allowlistedTableFqns: string[]): string {
     const trimmed = sql.trim().replace(/;+\s*$/, '');
 
     if (!trimmed) {
@@ -35,22 +35,31 @@ export class SqlGuardService {
     }
 
     const cteNames = this.getCteNames(statement);
-    const allowed = new Set(allowlistedViews.map((view) => view.toLowerCase()));
+    const allowed = new Set(allowlistedTableFqns.map((table) => table.toLowerCase()));
 
     const tableList = this.parser.tableList(trimmed, { database: 'postgresql' });
     for (const tableRef of tableList) {
-      const raw = tableRef.split('::').at(-1)?.replace(/"/g, '').toLowerCase();
-      if (!raw) {
+      const parts = tableRef
+        .split('::')
+        .map((part) => part.replace(/"/g, '').toLowerCase());
+      const schemaName = parts.at(-2);
+      const tableName = parts.at(-1);
+
+      if (!tableName) {
         continue;
       }
 
-      const baseName = raw.includes('.') ? raw.split('.').at(-1)! : raw;
-      if (cteNames.has(baseName)) {
+      if (cteNames.has(tableName)) {
         continue;
       }
 
-      if (!allowed.has(baseName)) {
-        throw new Error(`${ERROR_CODES.SQL_DISALLOWED_VIEW}:${baseName}`);
+      if (!schemaName || schemaName === 'null') {
+        throw new Error(`${ERROR_CODES.SQL_TABLE_SCHEMA_REQUIRED}:${tableName}`);
+      }
+
+      const tableFqn = `${schemaName}.${tableName}`;
+      if (!allowed.has(tableFqn)) {
+        throw new Error(`${ERROR_CODES.SQL_DISALLOWED_TABLE}:${tableFqn}`);
       }
     }
 

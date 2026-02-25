@@ -1,29 +1,55 @@
 # NL2SQL Report Generator (NestJS Prototype)
 
-Prototype service that accepts a natural-language prompt, generates safe SQL with a single LLM agent, and returns tabular query output via async job status.
+Prototype service that accepts a natural-language prompt, generates safe SQL with a single LLM agent, and returns tabular query output immediately.
 
 ## Run
 
 ```bash
 npm install
 cp .env.sample .env
-npm run seed:views
 npm run build
 npm start
 ```
 
+Optional manual pre-provisioning of schema embeddings:
+
+```bash
+npm run setup:schemas
+```
+
+Manual refresh of schema embeddings (default mode):
+
+```bash
+npm run refresh:schemas
+```
+
+## Dev Debugging
+
+```bash
+npm run start:dev
+npm run start:debug
+```
+
+## Logging
+
+- The service logs to console at all Nest levels by default.
+- Default `LOG_LEVELS` is `log,error,warn,debug,verbose`.
+- Payload logging is metadata-only by default:
+  - prompt text hidden (`LOG_PROMPT_TEXT=false`)
+  - result rows hidden (`LOG_RESULT_ROWS=false`)
+- To increase verbosity, set:
+  - `LOG_PROMPT_TEXT=true` to print prompt text
+  - `LOG_RESULT_ROWS=true` to print full output rows
+
 ## APIs
 
 - `POST /v1/reports`
-- `GET /v1/reports/:jobId/status`
 
-### Status response (when completed)
+### POST response (success)
 
 ```json
 {
-  "jobId": "uuid",
   "status": "COMPLETED",
-  "errorMessage": null,
   "result": {
     "summary": "Top products by revenue.",
     "sql": "SELECT ...",
@@ -37,4 +63,13 @@ npm start
 
 - Report metadata/results are not persisted in app DB.
 - No PDF generation or object storage is used.
-- Queue state is transient in Redis.
+- SQL generation is restricted to discovered base tables in the selected schemas.
+- SQL must use schema-qualified table names (for example: `spider_meta.train_gold_pairs`).
+- `ALLOWED_REPORT_TABLE_SCHEMAS=*` includes all non-system schemas in the target DB.
+- Prompt processing selects top 2 relevant schemas from schema embeddings, then includes all tables from those schemas.
+- If schema embedding retrieval fails or is unavailable, runtime falls back to all discovered schemas.
+- If schema embeddings are unavailable, prompt-time embedding generation is skipped and fallback is used directly.
+- Default `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` avoids startup embedding refresh and token use.
+- Run `npm run refresh:schemas` to update schema embeddings explicitly.
+- Set `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=startup` to restore automatic startup refresh.
+- `rows` are returned as an array of output objects.

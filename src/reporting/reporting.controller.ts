@@ -1,8 +1,6 @@
 import {
   Body,
   Controller,
-  Get,
-  Param,
   Post,
 } from '@nestjs/common';
 
@@ -15,11 +13,6 @@ export class ReportingController {
 
   @Post()
   async create(@Body() request: CreateReportDto) {
-    return this.reportingService.create(request.prompt, request.title);
-  }
-
-  @Get(':jobId/status')
-  async status(@Param('jobId') jobId: string) {
-    return this.reportingService.getStatus(jobId);
+    return this.reportingService.execute(request.prompt, request.title);
   }
 }

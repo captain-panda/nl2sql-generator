@@ -1,10 +1,11 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Pool, QueryResult, QueryResultRow } from 'pg';
 
 import { EnvService } from '@common/config/env';
 
 @Injectable()
 export class PostgresService implements OnModuleDestroy {
+  private readonly logger = new Logger(PostgresService.name);
   private readonly pool: Pool;
 
   constructor(private readonly envService: EnvService) {
@@ -42,6 +43,10 @@ export class PostgresService implements OnModuleDestroy {
   ): Promise<{ rows: Array<Record<string, unknown>>; rowCount: number }> {
     const timeoutMs = this.envService.config.PG_QUERY_TIMEOUT_MS;
     const client = await this.pool.connect();
+    const startMs = Date.now();
+    this.logger.debug(
+      `Executing report query. sqlLength=${sql.length} timeoutMs=${timeoutMs}`,
+    );
 
     try {
       await client.query('BEGIN');
@@ -51,12 +56,20 @@ export class PostgresService implements OnModuleDestroy {
       const result = await client.query<Record<string, unknown>>(sql);
 
       await client.query('COMMIT');
+      const durationMs = Date.now() - startMs;
+      this.logger.debug(
+        `Report query completed. durationMs=${durationMs} rowCount=${result.rowCount ?? result.rows.length}`,
+      );
       return {
         rows: result.rows,
         rowCount: result.rowCount ?? result.rows.length,
       };
     } catch (error) {
       await client.query('ROLLBACK');
+      this.logger.error(
+        `Report query failed after ${Date.now() - startMs}ms`,
+        error instanceof Error ? error.stack : undefined,
+      );
       throw error;
     } finally {
       client.release();

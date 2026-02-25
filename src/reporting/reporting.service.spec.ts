@@ -1,76 +1,193 @@
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
+
+import { ERROR_CODES } from '@common/constants';
+
 import { ReportingService } from './reporting.service';
 
 describe('ReportingService', () => {
-  it('enqueues a report job and returns queued response', async () => {
-    const add = jest.fn().mockResolvedValue(undefined);
-    const queue = { add };
+  const prompt = 'Top Spider DBs by total query count';
 
-    const service = new ReportingService(queue as never);
+  it('executes pipeline and returns completed response with rows as objects', async () => {
+    const envService = {
+      shouldLogPromptText: false,
+      shouldLogResultRows: false,
+    };
 
-    const response = await service.create('Top products', 'Monthly Report');
-
-    expect(response.status).toBe('QUEUED');
-    expect(response.jobId).toBeDefined();
-    expect(add).toHaveBeenCalledTimes(1);
-    expect(add.mock.calls[0][0]).toBe('generate-report');
-    expect(add.mock.calls[0][2]).toMatchObject({
-      removeOnComplete: { age: 3600 },
-    });
-  });
-
-  it('returns completed status with result payload', async () => {
-    const queue = {
-      getJob: jest.fn().mockResolvedValue({
-        getState: jest.fn().mockResolvedValue('completed'),
-        returnvalue: {
-          summary: 'Top products by revenue.',
-          sql: 'SELECT * FROM report_sales LIMIT 10',
-          rowCount: 1,
-          rows: [{ product: 'Laptop', revenue: 1000 }],
+    const schemaContextService = {
+      getTablesForPrompt: jest.fn().mockResolvedValue([
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          schemaName: 'spider_meta',
+          tableName: 'train_gold_pairs',
+          description: 'Spider train gold SQL pairs.',
+          columns: ['id', 'db_id', 'sql_query'],
         },
+      ]),
+      getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
+    };
+
+    const agentService = {
+      generateSql: jest.fn().mockResolvedValue({
+        sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+        summary: 'Top databases by query count.',
       }),
     };
 
-    const service = new ReportingService(queue as never);
+    const sqlGuardService = {
+      validateAndNormalize: jest
+        .fn()
+        .mockReturnValue('SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10'),
+    };
 
-    const status = await service.getStatus('job-1');
+    const postgresService = {
+      executeReportQuery: jest.fn().mockResolvedValue({
+        rowCount: 2,
+        rows: [
+          { db_id: 'scholar', total_query_count: 569 },
+          { db_id: 'geo', total_query_count: 564 },
+        ],
+      }),
+    };
 
-    expect(status.status).toBe('COMPLETED');
-    expect(status.result).toEqual({
-      summary: 'Top products by revenue.',
-      sql: 'SELECT * FROM report_sales LIMIT 10',
-      rowCount: 1,
-      rows: [{ product: 'Laptop', revenue: 1000 }],
+    const service = new ReportingService(
+      envService as never,
+      schemaContextService as never,
+      agentService as never,
+      sqlGuardService as never,
+      postgresService as never,
+    );
+
+    const response = await service.execute(prompt, 'Spider KPI report');
+
+    expect(response.status).toBe('COMPLETED');
+    expect(response.result).toEqual({
+      summary: 'Top databases by query count.',
+      sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+      rowCount: 2,
+      rows: [
+        { db_id: 'scholar', total_query_count: 569 },
+        { db_id: 'geo', total_query_count: 564 },
+      ],
     });
+    expect(Array.isArray(response.result.rows)).toBe(true);
+    expect(response.result.rows[0]).toEqual(
+      expect.objectContaining({ db_id: 'scholar' }),
+    );
   });
 
-  it('returns not found when queue job is missing', async () => {
-    const queue = {
-      getJob: jest.fn().mockResolvedValue(null),
+  it('returns bad request for SQL guard errors', async () => {
+    const envService = {
+      shouldLogPromptText: false,
+      shouldLogResultRows: false,
     };
 
-    const service = new ReportingService(queue as never);
+    const schemaContextService = {
+      getTablesForPrompt: jest.fn().mockResolvedValue([
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          schemaName: 'spider_meta',
+          tableName: 'train_gold_pairs',
+          description: 'Spider train gold SQL pairs.',
+          columns: ['id', 'db_id', 'sql_query'],
+        },
+      ]),
+      getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
+    };
 
-    const status = await service.getStatus('missing-job');
-
-    expect(status.status).toBe('NOT_FOUND');
-    expect(status.result).toBeNull();
-  });
-
-  it('returns failed status for failed queue jobs', async () => {
-    const queue = {
-      getJob: jest.fn().mockResolvedValue({
-        getState: jest.fn().mockResolvedValue('failed'),
-        failedReason: 'query timeout',
+    const agentService = {
+      generateSql: jest.fn().mockResolvedValue({
+        sql: 'SELECT * FROM private_table',
       }),
     };
 
-    const service = new ReportingService(queue as never);
+    const sqlGuardService = {
+      validateAndNormalize: jest
+        .fn()
+        .mockImplementation(() => {
+          throw new Error('SQL_DISALLOWED_TABLE:spider_meta.private_table');
+        }),
+    };
 
-    const status = await service.getStatus('job-2');
+    const postgresService = {
+      executeReportQuery: jest.fn(),
+    };
 
-    expect(status.status).toBe('FAILED');
-    expect(status.errorMessage).toBe('query timeout');
-    expect(status.result).toBeNull();
+    const service = new ReportingService(
+      envService as never,
+      schemaContextService as never,
+      agentService as never,
+      sqlGuardService as never,
+      postgresService as never,
+    );
+
+    try {
+      await service.execute(prompt);
+      fail('Expected BadRequestException');
+    } catch (error) {
+      expect(error).toBeInstanceOf(BadRequestException);
+      const exception = error as BadRequestException;
+      expect(exception.getStatus()).toBe(400);
+      expect(exception.getResponse()).toMatchObject({
+        errorCode: ERROR_CODES.SQL_DISALLOWED_TABLE,
+      });
+    }
+  });
+
+  it('returns internal server error for execution failures', async () => {
+    const envService = {
+      shouldLogPromptText: false,
+      shouldLogResultRows: false,
+    };
+
+    const schemaContextService = {
+      getTablesForPrompt: jest.fn().mockResolvedValue([
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          schemaName: 'spider_meta',
+          tableName: 'train_gold_pairs',
+          description: 'Spider train gold SQL pairs.',
+          columns: ['id', 'db_id', 'sql_query'],
+        },
+      ]),
+      getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
+    };
+
+    const agentService = {
+      generateSql: jest.fn().mockResolvedValue({
+        sql: 'SELECT * FROM spider_meta.train_gold_pairs LIMIT 10',
+      }),
+    };
+
+    const sqlGuardService = {
+      validateAndNormalize: jest
+        .fn()
+        .mockReturnValue('SELECT * FROM spider_meta.train_gold_pairs LIMIT 10'),
+    };
+
+    const postgresService = {
+      executeReportQuery: jest
+        .fn()
+        .mockRejectedValue(new Error('database temporarily unavailable')),
+    };
+
+    const service = new ReportingService(
+      envService as never,
+      schemaContextService as never,
+      agentService as never,
+      sqlGuardService as never,
+      postgresService as never,
+    );
+
+    try {
+      await service.execute(prompt);
+      fail('Expected InternalServerErrorException');
+    } catch (error) {
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+      const exception = error as InternalServerErrorException;
+      expect(exception.getStatus()).toBe(500);
+      expect(exception.getResponse()).toMatchObject({
+        errorCode: ERROR_CODES.REPORT_EXECUTION_FAILED,
+      });
+    }
   });
 });
