@@ -32,10 +32,43 @@ export interface SchemaForeignKey {
   toColumns: string[];
 }
 
+export interface SchemaUniqueKey {
+  tableFqn: string;
+  constraintName: string;
+  columns: string[];
+}
+
+export interface SchemaCheckConstraint {
+  tableFqn: string;
+  constraintName: string;
+  columns: string[];
+  expression: string;
+}
+
+export interface SchemaExclusionConstraint {
+  tableFqn: string;
+  constraintName: string;
+  columns: string[];
+  definition: string;
+}
+
+export type SchemaColumnRuleType = 'NOT_NULL' | 'DEFAULT';
+
+export interface SchemaColumnRule {
+  tableFqn: string;
+  columnName: string;
+  ruleType: SchemaColumnRuleType;
+  expression?: string;
+}
+
 export interface SchemaContextGraph {
   tables: SchemaContextTable[];
   primaryKeys: SchemaPrimaryKey[];
   foreignKeys: SchemaForeignKey[];
+  uniqueKeys: SchemaUniqueKey[];
+  checkConstraints: SchemaCheckConstraint[];
+  exclusionConstraints: SchemaExclusionConstraint[];
+  columnRules: SchemaColumnRule[];
 }
 
 export interface AgentSqlOutput {

@@ -32,6 +32,16 @@ describe('ReportingService', () => {
           },
         ],
         foreignKeys: [],
+        uniqueKeys: [],
+        checkConstraints: [],
+        exclusionConstraints: [],
+        columnRules: [
+          {
+            tableFqn: 'spider_meta.train_gold_pairs',
+            columnName: 'id',
+            ruleType: 'NOT_NULL',
+          },
+        ],
       }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
@@ -103,6 +113,16 @@ describe('ReportingService', () => {
         },
       ],
       foreignKeys: [],
+      uniqueKeys: [],
+      checkConstraints: [],
+      exclusionConstraints: [],
+      columnRules: [
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          columnName: 'id',
+          ruleType: 'NOT_NULL',
+        },
+      ],
     });
   });
 
@@ -125,6 +145,10 @@ describe('ReportingService', () => {
         ],
         primaryKeys: [],
         foreignKeys: [],
+        uniqueKeys: [],
+        checkConstraints: [],
+        exclusionConstraints: [],
+        columnRules: [],
       }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
@@ -187,6 +211,10 @@ describe('ReportingService', () => {
         ],
         primaryKeys: [],
         foreignKeys: [],
+        uniqueKeys: [],
+        checkConstraints: [],
+        exclusionConstraints: [],
+        columnRules: [],
       }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };

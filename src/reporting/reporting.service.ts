@@ -49,7 +49,7 @@ export class ReportingService {
       const selectedSchemas =
         this.schemaContextService.getSchemaNamesFromTables(availableTables);
       this.logger.debug(
-        `Schema context resolved. durationMs=${Date.now() - schemaContextStartMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} tableCount=${availableTables.length} primaryKeyCount=${schemaContext.primaryKeys.length} foreignKeyCount=${schemaContext.foreignKeys.length}`,
+        `Schema context resolved. durationMs=${Date.now() - schemaContextStartMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} tableCount=${availableTables.length} primaryKeyCount=${schemaContext.primaryKeys.length} foreignKeyCount=${schemaContext.foreignKeys.length} uniqueKeyCount=${schemaContext.uniqueKeys.length} checkConstraintCount=${schemaContext.checkConstraints.length} exclusionConstraintCount=${schemaContext.exclusionConstraints.length} columnRuleCount=${schemaContext.columnRules.length}`,
       );
 
       const sqlGenerationStartMs = Date.now();
@@ -59,6 +59,10 @@ export class ReportingService {
         availableTables,
         primaryKeys: schemaContext.primaryKeys,
         foreignKeys: schemaContext.foreignKeys,
+        uniqueKeys: schemaContext.uniqueKeys,
+        checkConstraints: schemaContext.checkConstraints,
+        exclusionConstraints: schemaContext.exclusionConstraints,
+        columnRules: schemaContext.columnRules,
       });
       this.logger.debug(
         `SQL generated. durationMs=${Date.now() - sqlGenerationStartMs} sql=${agentOutput.sql}`,

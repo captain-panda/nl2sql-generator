@@ -1,20 +1,28 @@
-import { Injectable, Logger } from "@nestjs/common";
-import OpenAI from "openai";
-import { z } from "zod";
+import { Injectable, Logger } from '@nestjs/common';
+import OpenAI from 'openai';
+import { z } from 'zod';
 
-import { EnvService } from "@common/config/env";
+import { EnvService } from '@common/config/env';
 import {
   AgentSqlOutput,
+  SchemaCheckConstraint,
+  SchemaColumnRule,
   SchemaContextTable,
+  SchemaExclusionConstraint,
   SchemaForeignKey,
   SchemaPrimaryKey,
-} from "@common/types";
-import { getErrorMessage } from "@common/utils";
+  SchemaUniqueKey,
+} from '@common/types';
+import { getErrorMessage } from '@common/utils';
+
+import { SqlConstraintCheckService, SqlConstraintViolation } from './sql-constraint-check.service';
 
 const agentSqlSchema = z.object({
   sql: z.string().min(1),
   summary: z.string().optional(),
 });
+
+const MAX_CONSTRAINT_RETRY_ATTEMPTS = 1;
 
 interface GenerateSqlInput {
   prompt: string;
@@ -22,6 +30,31 @@ interface GenerateSqlInput {
   availableTables: SchemaContextTable[];
   primaryKeys: SchemaPrimaryKey[];
   foreignKeys: SchemaForeignKey[];
+  uniqueKeys: SchemaUniqueKey[];
+  checkConstraints: SchemaCheckConstraint[];
+  exclusionConstraints: SchemaExclusionConstraint[];
+  columnRules: SchemaColumnRule[];
+}
+
+interface CompactTableConstraintContext {
+  primaryKeys: Array<{ constraintName: string; columns: string[] }>;
+  uniqueKeys: Array<{ constraintName: string; columns: string[] }>;
+  foreignKeysOutgoing: Array<{
+    constraintName: string;
+    toTableFqn: string;
+    fromColumns: string[];
+    toColumns: string[];
+  }>;
+  foreignKeysIncoming: Array<{
+    constraintName: string;
+    fromTableFqn: string;
+    fromColumns: string[];
+    toColumns: string[];
+  }>;
+  checkConstraints: Array<{ constraintName: string; columns: string[]; expression: string }>;
+  exclusionConstraints: Array<{ constraintName: string; columns: string[]; definition: string }>;
+  notNullColumns: string[];
+  defaultExpressions: Array<{ columnName: string; expression: string }>;
 }
 
 @Injectable()
@@ -29,87 +62,130 @@ export class AgentService {
   private readonly logger = new Logger(AgentService.name);
   private readonly openai: OpenAI;
 
-  constructor(private readonly envService: EnvService) {
+  constructor(
+    private readonly envService: EnvService,
+    private readonly sqlConstraintCheckService: SqlConstraintCheckService,
+  ) {
     this.openai = new OpenAI({ apiKey: this.envService.config.OPENAI_API_KEY });
   }
 
   async generateSql(input: GenerateSqlInput): Promise<AgentSqlOutput> {
     const startMs = Date.now();
+    const constraintScopeCounts = {
+      primaryKeys: input.primaryKeys.length,
+      foreignKeys: input.foreignKeys.length,
+      uniqueKeys: input.uniqueKeys.length,
+      checkConstraints: input.checkConstraints.length,
+      exclusionConstraints: input.exclusionConstraints.length,
+      columnRules: input.columnRules.length,
+    };
+
     this.logger.debug(
-      `SQL generation started. titleProvided=${Boolean(input.title)} promptLength=${input.prompt.length} availableTableCount=${input.availableTables.length} primaryKeyCount=${input.primaryKeys.length} foreignKeyCount=${input.foreignKeys.length}`,
+      `SQL generation started. titleProvided=${Boolean(input.title)} promptLength=${input.prompt.length} availableTableCount=${input.availableTables.length} constraintScopeCounts=${JSON.stringify(constraintScopeCounts)}`,
     );
 
-    const context = input.availableTables
+    const tableContext = input.availableTables
       .map(
         (table) =>
-          `- ${table.tableFqn} (${table.columns.join(", ")}): ${
-            table.description || "No description provided."
+          `- ${table.tableFqn} (${table.columns.join(', ')}): ${
+            table.description || 'No description provided.'
           }`,
       )
-      .join("\n");
+      .join('\n');
 
-    const relationshipContext = JSON.stringify(
-      {
-        primaryKeys: input.primaryKeys,
-        foreignKeys: input.foreignKeys,
-      },
-      null,
-      2,
-    );
+    const compactConstraintContext = JSON.stringify(this.buildCompactConstraintContext(input));
 
     const systemPrompt = [
-      "You are a PostgreSQL analytics SQL generator.",
+      'You are a PostgreSQL SQL generator.',
       'Return only valid JSON with this shape: {"sql": "...", "summary": "..."}.',
-      "Rules:",
-      "1) Output exactly one SQL statement.",
-      "2) SQL must be SELECT-only.",
-      "3) Use only the provided tables.",
-      "4) Always use schema-qualified table names (schema.table).",
-      "5) Do not include comments or markdown formatting.",
-      "6) SQL must be syntactically valid PostgreSQL and executable.",
-      "Intent & correctness rules:",
-      "7) Fully satisfy the user’s intent: include ALL stated conditions (filters, time range, grouping, sorting, limits).",
-      "8) Use safe filtering:",
-      "   - Use ILIKE for “contains / search / name includes …”",
-      "   - Use = for exact matches",
-      "   - Use BETWEEN for inclusive ranges when appropriate",
-      "9) Use column types from the table context.",
-      "10) If numeric comparison/sort/aggregation is needed on text/varchar columns, cast safely.",
+      'Rules:',
+      '1) Output exactly one SQL statement.',
+      '2) SQL must be SELECT-only.',
+      '3) Use only the provided tables.',
+      '4) Always use schema-qualified table names (schema.table).',
+      '5) Do not include comments or markdown formatting.',
+      '6) SQL must be syntactically valid PostgreSQL and executable.',
+      'Intent & correctness rules:',
+      '7) Fully satisfy the user\'s intent: include ALL stated conditions (filters, time range, grouping, sorting, limits).',
+      '8) Use safe filtering:',
+      '   - Use ILIKE for "contains / search / name includes ..."',
+      '   - Use = for exact matches',
+      '   - Use BETWEEN for inclusive ranges when appropriate',
+      '9) Use column types from the table context.',
+      '10) If numeric comparison/sort/aggregation is needed on text/varchar columns, cast safely.',
       "   - Prefer NULLIF(regexp_replace(column, '[^0-9.-]', '', 'g'), '')::numeric for dirty numeric text values.",
-      "11) When joins are required, prefer joins that follow the provided foreign-key to primary-key mappings.",
-      "Available reporting tables (all tables from selected schemas):",
-      context || "- none",
-      "Structured relationships (machine-readable):",
-      relationshipContext,
-    ].join("\n");
+      '11) When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
+      '12) Honor UNIQUE/PRIMARY KEY constraints when selecting join keys and deduplication strategy.',
+      '13) Avoid predicates that contradict CHECK or EXCLUSION constraints.',
+      '14) Respect NOT NULL and DEFAULT column rules when choosing filters and null handling.',
+      '15) Never compare values to NULL using =, !=, or <>. Use IS NULL / IS NOT NULL.',
+      'Available reporting tables (all tables from selected schemas):',
+      tableContext || '- none',
+      'Constraint context (machine-readable, scoped to selected tables):',
+      compactConstraintContext,
+    ].join('\n');
 
     const userPrompt = [
-      `Report title: ${input.title ?? "Untitled report"}`,
+      `Report title: ${input.title ?? 'Untitled report'}`,
       `User question: ${input.prompt}`,
-      "Generate SQL and a short summary sentence for the report.",
-    ].join("\n");
+      'Generate SQL and a short summary sentence for the report.',
+    ].join('\n');
 
     try {
-      const response = await this.openai.chat.completions.create({
-        model: this.envService.config.OPENAI_MODEL,
-        temperature: 0,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-      });
+      const initialOutput = await this.requestAgentOutput(systemPrompt, userPrompt);
+      const initialViolations = this.sqlConstraintCheckService.checkSql(
+        initialOutput.sql,
+        input.foreignKeys,
+      );
 
-      const content = response.choices[0]?.message?.content;
-      if (!content) {
-        throw new Error("OpenAI response did not contain content.");
+      if (!initialViolations.length) {
+        this.logger.debug(
+          `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=false retryResolved=true sqlLength=${initialOutput.sql.length}`,
+        );
+        return initialOutput;
       }
 
-      const parsed = agentSqlSchema.parse(JSON.parse(content));
-      this.logger.debug(
-        `SQL generation completed. durationMs=${Date.now() - startMs} sqlLength=${parsed.sql.length}`,
+      const initialViolationCodes = this.getViolationCodes(initialViolations);
+      this.logger.warn(
+        `Deterministic constraint checks failed on initial SQL. retryTriggered=true constraintViolationCodes=${initialViolationCodes.join(',')} violations=${this.renderViolationMessages(initialViolations)}`,
       );
-      return parsed;
+
+      const retryPrompt = [
+        userPrompt,
+        'The previous SQL failed deterministic constraint checks.',
+        'Violations:',
+        ...initialViolations.map(
+          (violation, index) => `${index + 1}. [${violation.code}] ${violation.message}`,
+        ),
+        'Regenerate SQL that fixes every violation while preserving the report intent.',
+      ].join('\n');
+
+      let retryOutput = initialOutput;
+      let retryViolations = initialViolations;
+
+      for (let attempt = 1; attempt <= MAX_CONSTRAINT_RETRY_ATTEMPTS; attempt += 1) {
+        retryOutput = await this.requestAgentOutput(systemPrompt, retryPrompt);
+        retryViolations = this.sqlConstraintCheckService.checkSql(
+          retryOutput.sql,
+          input.foreignKeys,
+        );
+
+        if (!retryViolations.length) {
+          this.logger.debug(
+            `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=true retryResolved=true retryAttempt=${attempt} sqlLength=${retryOutput.sql.length}`,
+          );
+          return retryOutput;
+        }
+      }
+
+      const retryViolationCodes = this.getViolationCodes(retryViolations);
+      this.logger.warn(
+        `Deterministic constraint checks still failing after retry. retryTriggered=true retryResolved=false constraintViolationCodes=${retryViolationCodes.join(',')} violations=${this.renderViolationMessages(retryViolations)}`,
+      );
+      this.logger.debug(
+        `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=true retryResolved=false sqlLength=${retryOutput.sql.length}`,
+      );
+      return retryOutput;
     } catch (error) {
       this.logger.error(
         `SQL generation failed. durationMs=${Date.now() - startMs} reason=${getErrorMessage(error)}`,
@@ -117,5 +193,234 @@ export class AgentService {
       );
       throw new Error(`Failed to generate SQL: ${getErrorMessage(error)}`);
     }
+  }
+
+  private buildCompactConstraintContext(
+    input: GenerateSqlInput,
+  ): Record<string, CompactTableConstraintContext> {
+    const sortedTables = [...input.availableTables].sort((a, b) =>
+      a.tableFqn.localeCompare(b.tableFqn),
+    );
+
+    const contextByTable = new Map<string, CompactTableConstraintContext>();
+    for (const table of sortedTables) {
+      contextByTable.set(table.tableFqn, {
+        primaryKeys: [],
+        uniqueKeys: [],
+        foreignKeysOutgoing: [],
+        foreignKeysIncoming: [],
+        checkConstraints: [],
+        exclusionConstraints: [],
+        notNullColumns: [],
+        defaultExpressions: [],
+      });
+    }
+
+    const sortedPrimaryKeys = [...input.primaryKeys].sort((a, b) => {
+      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
+      if (tableDiff !== 0) {
+        return tableDiff;
+      }
+
+      return a.constraintName.localeCompare(b.constraintName);
+    });
+
+    for (const primaryKey of sortedPrimaryKeys) {
+      const tableContext = contextByTable.get(primaryKey.tableFqn);
+      if (!tableContext) {
+        continue;
+      }
+
+      tableContext.primaryKeys.push({
+        constraintName: primaryKey.constraintName,
+        columns: [...primaryKey.columns],
+      });
+    }
+
+    const sortedUniqueKeys = [...input.uniqueKeys].sort((a, b) => {
+      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
+      if (tableDiff !== 0) {
+        return tableDiff;
+      }
+
+      return a.constraintName.localeCompare(b.constraintName);
+    });
+
+    for (const uniqueKey of sortedUniqueKeys) {
+      const tableContext = contextByTable.get(uniqueKey.tableFqn);
+      if (!tableContext) {
+        continue;
+      }
+
+      tableContext.uniqueKeys.push({
+        constraintName: uniqueKey.constraintName,
+        columns: [...uniqueKey.columns],
+      });
+    }
+
+    const sortedForeignKeys = [...input.foreignKeys].sort((a, b) => {
+      const fromDiff = a.fromTableFqn.localeCompare(b.fromTableFqn);
+      if (fromDiff !== 0) {
+        return fromDiff;
+      }
+
+      const toDiff = a.toTableFqn.localeCompare(b.toTableFqn);
+      if (toDiff !== 0) {
+        return toDiff;
+      }
+
+      return a.constraintName.localeCompare(b.constraintName);
+    });
+
+    for (const foreignKey of sortedForeignKeys) {
+      const fromTableContext = contextByTable.get(foreignKey.fromTableFqn);
+      if (fromTableContext) {
+        fromTableContext.foreignKeysOutgoing.push({
+          constraintName: foreignKey.constraintName,
+          toTableFqn: foreignKey.toTableFqn,
+          fromColumns: [...foreignKey.fromColumns],
+          toColumns: [...foreignKey.toColumns],
+        });
+      }
+
+      const toTableContext = contextByTable.get(foreignKey.toTableFqn);
+      if (toTableContext) {
+        toTableContext.foreignKeysIncoming.push({
+          constraintName: foreignKey.constraintName,
+          fromTableFqn: foreignKey.fromTableFqn,
+          fromColumns: [...foreignKey.fromColumns],
+          toColumns: [...foreignKey.toColumns],
+        });
+      }
+    }
+
+    const sortedCheckConstraints = [...input.checkConstraints].sort((a, b) => {
+      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
+      if (tableDiff !== 0) {
+        return tableDiff;
+      }
+
+      return a.constraintName.localeCompare(b.constraintName);
+    });
+
+    for (const checkConstraint of sortedCheckConstraints) {
+      const tableContext = contextByTable.get(checkConstraint.tableFqn);
+      if (!tableContext) {
+        continue;
+      }
+
+      tableContext.checkConstraints.push({
+        constraintName: checkConstraint.constraintName,
+        columns: [...checkConstraint.columns],
+        expression: checkConstraint.expression,
+      });
+    }
+
+    const sortedExclusionConstraints = [...input.exclusionConstraints].sort((a, b) => {
+      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
+      if (tableDiff !== 0) {
+        return tableDiff;
+      }
+
+      return a.constraintName.localeCompare(b.constraintName);
+    });
+
+    for (const exclusionConstraint of sortedExclusionConstraints) {
+      const tableContext = contextByTable.get(exclusionConstraint.tableFqn);
+      if (!tableContext) {
+        continue;
+      }
+
+      tableContext.exclusionConstraints.push({
+        constraintName: exclusionConstraint.constraintName,
+        columns: [...exclusionConstraint.columns],
+        definition: exclusionConstraint.definition,
+      });
+    }
+
+    const sortedColumnRules = [...input.columnRules].sort((a, b) => {
+      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
+      if (tableDiff !== 0) {
+        return tableDiff;
+      }
+
+      const columnDiff = a.columnName.localeCompare(b.columnName);
+      if (columnDiff !== 0) {
+        return columnDiff;
+      }
+
+      return a.ruleType.localeCompare(b.ruleType);
+    });
+
+    for (const columnRule of sortedColumnRules) {
+      const tableContext = contextByTable.get(columnRule.tableFqn);
+      if (!tableContext) {
+        continue;
+      }
+
+      if (columnRule.ruleType === 'NOT_NULL') {
+        tableContext.notNullColumns.push(columnRule.columnName);
+        continue;
+      }
+
+      tableContext.defaultExpressions.push({
+        columnName: columnRule.columnName,
+        expression: columnRule.expression ?? '',
+      });
+    }
+
+    for (const tableContext of contextByTable.values()) {
+      tableContext.notNullColumns = Array.from(new Set(tableContext.notNullColumns)).sort((a, b) =>
+        a.localeCompare(b),
+      );
+
+      const uniqueDefaults = new Map<string, { columnName: string; expression: string }>();
+      for (const defaultRule of tableContext.defaultExpressions) {
+        uniqueDefaults.set(`${defaultRule.columnName}|${defaultRule.expression}`, defaultRule);
+      }
+
+      tableContext.defaultExpressions = Array.from(uniqueDefaults.values()).sort((a, b) => {
+        const columnDiff = a.columnName.localeCompare(b.columnName);
+        if (columnDiff !== 0) {
+          return columnDiff;
+        }
+
+        return a.expression.localeCompare(b.expression);
+      });
+    }
+
+    return Object.fromEntries(contextByTable.entries());
+  }
+
+  private async requestAgentOutput(
+    systemPrompt: string,
+    userPrompt: string,
+  ): Promise<AgentSqlOutput> {
+    const response = await this.openai.chat.completions.create({
+      model: this.envService.config.OPENAI_MODEL,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    });
+
+    const content = response.choices[0]?.message?.content;
+    if (!content) {
+      throw new Error('OpenAI response did not contain content.');
+    }
+
+    return agentSqlSchema.parse(JSON.parse(content));
+  }
+
+  private getViolationCodes(violations: SqlConstraintViolation[]): string[] {
+    return Array.from(new Set(violations.map((violation) => violation.code)));
+  }
+
+  private renderViolationMessages(violations: SqlConstraintViolation[]): string {
+    return violations
+      .map((violation) => `[${violation.code}] ${violation.message}`)
+      .join(' | ');
   }
 }

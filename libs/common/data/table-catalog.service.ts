@@ -2,10 +2,14 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { EnvService } from '@common/config/env';
 import {
+  SchemaCheckConstraint,
+  SchemaColumnRule,
   SchemaContextGraph,
   SchemaContextTable,
+  SchemaExclusionConstraint,
   SchemaForeignKey,
   SchemaPrimaryKey,
+  SchemaUniqueKey,
 } from '@common/types';
 
 import { PostgresService } from './postgres.service';
@@ -16,30 +20,36 @@ interface TableCatalogRow {
   column_name: string | null;
   data_type: string | null;
   udt_name: string | null;
+  is_nullable: string | null;
+  column_default: string | null;
 }
 
 interface ColumnDescriptor {
   name: string;
   type: string;
+  isNotNull: boolean;
+  defaultExpression: string | null;
 }
 
-interface PrimaryKeyRow {
+interface ConstraintRow {
+  constraint_type: string;
   constraint_name: string;
   table_schema: string;
   table_name: string;
-  column_name: string;
-  column_position: number;
+  column_name: string | null;
+  column_position: number | null;
+  ref_table_schema: string | null;
+  ref_table_name: string | null;
+  ref_column_name: string | null;
+  constraint_definition: string | null;
 }
 
-interface ForeignKeyRow {
-  constraint_name: string;
-  from_table_schema: string;
-  from_table_name: string;
-  from_column_name: string;
-  to_table_schema: string;
-  to_table_name: string;
-  to_column_name: string;
-  column_position: number;
+interface ConstraintLoadResult {
+  primaryKeys: SchemaPrimaryKey[];
+  foreignKeys: SchemaForeignKey[];
+  uniqueKeys: SchemaUniqueKey[];
+  checkConstraints: SchemaCheckConstraint[];
+  exclusionConstraints: SchemaExclusionConstraint[];
 }
 
 @Injectable()
@@ -87,41 +97,52 @@ export class TableCatalogService {
       return this.buildEmptyGraph();
     }
 
-    const tables = await this.loadAllowedTables(includeAllSchemas, configuredSchemas);
+    const { tables, columnRules } = await this.loadAllowedTables(
+      includeAllSchemas,
+      configuredSchemas,
+    );
     if (!tables.length) {
       this.logger.warn('No allowed report tables were discovered.');
       return this.buildEmptyGraph();
     }
 
     const tableFqnSet = new Set(tables.map((table) => table.tableFqn));
-    const [primaryKeys, foreignKeys] = await Promise.all([
-      this.loadPrimaryKeys(includeAllSchemas, configuredSchemas, tableFqnSet),
-      this.loadForeignKeys(includeAllSchemas, configuredSchemas, tableFqnSet),
-    ]);
+    const {
+      primaryKeys,
+      foreignKeys,
+      uniqueKeys,
+      checkConstraints,
+      exclusionConstraints,
+    } = await this.loadConstraints(includeAllSchemas, configuredSchemas, tableFqnSet);
 
     this.logger.debug(
-      `Loaded schema graph from metadata. tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} includeAllSchemas=${includeAllSchemas}`,
+      `Loaded schema graph from metadata. tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length} includeAllSchemas=${includeAllSchemas}`,
     );
 
     return {
       tables,
       primaryKeys,
       foreignKeys,
+      uniqueKeys,
+      checkConstraints,
+      exclusionConstraints,
+      columnRules,
     };
   }
 
   private async loadAllowedTables(
     includeAllSchemas: boolean,
     configuredSchemas: string[],
-  ): Promise<SchemaContextTable[]> {
-
+  ): Promise<{ tables: SchemaContextTable[]; columnRules: SchemaColumnRule[] }> {
     const baseQuery = `
       SELECT
         t.table_schema,
         t.table_name,
         c.column_name,
         c.data_type,
-        c.udt_name
+        c.udt_name,
+        c.is_nullable,
+        c.column_default
       FROM information_schema.tables AS t
       LEFT JOIN information_schema.columns AS c
         ON c.table_schema = t.table_schema
@@ -169,6 +190,8 @@ export class TableCatalogService {
         descriptors.push({
           name: columnName,
           type: this.resolveColumnType(row.data_type, row.udt_name),
+          isNotNull: row.is_nullable?.toUpperCase() === 'NO',
+          defaultExpression: row.column_default?.trim() ?? null,
         });
         columnDescriptorsByTable.set(tableFqn, descriptors);
       }
@@ -184,41 +207,119 @@ export class TableCatalogService {
     }));
 
     tables.sort((a, b) => a.tableFqn.localeCompare(b.tableFqn));
-    return tables;
+
+    const columnRules: SchemaColumnRule[] = [];
+    for (const [tableFqn, descriptors] of columnDescriptorsByTable.entries()) {
+      for (const descriptor of descriptors) {
+        if (descriptor.isNotNull) {
+          columnRules.push({
+            tableFqn,
+            columnName: descriptor.name,
+            ruleType: 'NOT_NULL',
+          });
+        }
+
+        if (descriptor.defaultExpression) {
+          columnRules.push({
+            tableFqn,
+            columnName: descriptor.name,
+            ruleType: 'DEFAULT',
+            expression: descriptor.defaultExpression,
+          });
+        }
+      }
+    }
+
+    columnRules.sort((a, b) => {
+      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
+      if (tableDiff !== 0) {
+        return tableDiff;
+      }
+
+      const columnDiff = a.columnName.localeCompare(b.columnName);
+      if (columnDiff !== 0) {
+        return columnDiff;
+      }
+
+      return a.ruleType.localeCompare(b.ruleType);
+    });
+
+    return { tables, columnRules };
   }
 
-  private async loadPrimaryKeys(
+  private async loadConstraints(
     includeAllSchemas: boolean,
     configuredSchemas: string[],
     allowedTableSet: Set<string>,
-  ): Promise<SchemaPrimaryKey[]> {
-    const result = await this.postgresService.query<PrimaryKeyRow>(
+  ): Promise<ConstraintLoadResult> {
+    const result = await this.postgresService.query<ConstraintRow>(
       `
         SELECT
+          LOWER(con.contype::text) AS constraint_type,
           LOWER(con.conname) AS constraint_name,
-          LOWER(ns.nspname) AS table_schema,
-          LOWER(cls.relname) AS table_name,
-          LOWER(att.attname) AS column_name,
-          cols.ordinality AS column_position
+          LOWER(src_ns.nspname) AS table_schema,
+          LOWER(src_cls.relname) AS table_name,
+          LOWER(src_att.attname) AS column_name,
+          key_cols.ordinality AS column_position,
+          LOWER(dst_ns.nspname) AS ref_table_schema,
+          LOWER(dst_cls.relname) AS ref_table_name,
+          LOWER(dst_att.attname) AS ref_column_name,
+          pg_get_constraintdef(con.oid, true) AS constraint_definition
         FROM pg_constraint AS con
-        JOIN pg_class AS cls
-          ON cls.oid = con.conrelid
-        JOIN pg_namespace AS ns
-          ON ns.oid = cls.relnamespace
-        JOIN unnest(con.conkey) WITH ORDINALITY AS cols(attnum, ordinality)
+        JOIN pg_class AS src_cls
+          ON src_cls.oid = con.conrelid
+        JOIN pg_namespace AS src_ns
+          ON src_ns.oid = src_cls.relnamespace
+        LEFT JOIN pg_class AS dst_cls
+          ON dst_cls.oid = con.confrelid
+        LEFT JOIN pg_namespace AS dst_ns
+          ON dst_ns.oid = dst_cls.relnamespace
+        LEFT JOIN LATERAL (
+          SELECT
+            src_cols.attnum AS src_attnum,
+            src_cols.ordinality,
+            CASE
+              WHEN con.contype = 'f'
+              THEN con.confkey[src_cols.ordinality]
+              ELSE NULL::smallint
+            END AS dst_attnum
+          FROM unnest(
+            CASE
+              WHEN con.conkey IS NULL OR array_length(con.conkey, 1) = 0
+              THEN ARRAY[NULL::smallint]
+              ELSE con.conkey
+            END
+          ) WITH ORDINALITY AS src_cols(attnum, ordinality)
+        ) AS key_cols
           ON TRUE
-        JOIN pg_attribute AS att
-          ON att.attrelid = cls.oid
-         AND att.attnum = cols.attnum
-        WHERE con.contype = 'p'
-          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND ($1::boolean OR ns.nspname = ANY($2::text[]))
-        ORDER BY table_schema, table_name, constraint_name, column_position
+        LEFT JOIN pg_attribute AS src_att
+          ON src_att.attrelid = src_cls.oid
+         AND src_att.attnum = key_cols.src_attnum
+        LEFT JOIN pg_attribute AS dst_att
+          ON dst_att.attrelid = dst_cls.oid
+         AND dst_att.attnum = key_cols.dst_attnum
+        WHERE con.contype IN ('p', 'f', 'u', 'c', 'x')
+          AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ($1::boolean OR src_ns.nspname = ANY($2::text[]))
+          AND (
+            con.contype <> 'f'
+            OR (
+              dst_ns.nspname IS NOT NULL
+              AND dst_ns.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND ($1::boolean OR dst_ns.nspname = ANY($2::text[]))
+            )
+          )
+        ORDER BY table_schema, table_name, constraint_type, constraint_name, column_position NULLS FIRST
       `,
       [includeAllSchemas, configuredSchemas],
     );
 
     const primaryKeysByConstraint = new Map<string, SchemaPrimaryKey>();
+    const foreignKeysByConstraint = new Map<string, SchemaForeignKey>();
+    const uniqueKeysByConstraint = new Map<string, SchemaUniqueKey>();
+    const checkConstraintsByConstraint = new Map<string, SchemaCheckConstraint>();
+    const exclusionConstraintsByConstraint = new Map<string, SchemaExclusionConstraint>();
+
     for (const row of result.rows) {
       const tableFqn = `${row.table_schema.toLowerCase()}.${row.table_name.toLowerCase()}`;
       if (!allowedTableSet.has(tableFqn)) {
@@ -226,99 +327,111 @@ export class TableCatalogService {
       }
 
       const constraintName = row.constraint_name.toLowerCase();
-      const key = `${tableFqn}|${constraintName}`;
-      const existing = primaryKeysByConstraint.get(key);
-      if (existing) {
-        existing.columns.push(row.column_name.toLowerCase());
-      } else {
-        primaryKeysByConstraint.set(key, {
-          tableFqn,
-          constraintName,
-          columns: [row.column_name.toLowerCase()],
-        });
+
+      if (row.constraint_type === 'p') {
+        const key = `${tableFqn}|${constraintName}`;
+        const existing = primaryKeysByConstraint.get(key);
+        if (existing) {
+          this.appendColumnIfPresent(existing.columns, row.column_name);
+        } else {
+          const primaryKey: SchemaPrimaryKey = {
+            tableFqn,
+            constraintName,
+            columns: [],
+          };
+          this.appendColumnIfPresent(primaryKey.columns, row.column_name);
+          primaryKeysByConstraint.set(key, primaryKey);
+        }
+        continue;
+      }
+
+      if (row.constraint_type === 'f') {
+        const toTableSchema = row.ref_table_schema?.toLowerCase();
+        const toTableName = row.ref_table_name?.toLowerCase();
+        const fromColumnName = row.column_name?.toLowerCase();
+        const toColumnName = row.ref_column_name?.toLowerCase();
+
+        if (!toTableSchema || !toTableName || !fromColumnName || !toColumnName) {
+          continue;
+        }
+
+        const toTableFqn = `${toTableSchema}.${toTableName}`;
+        if (!allowedTableSet.has(toTableFqn)) {
+          continue;
+        }
+
+        const key = `${tableFqn}|${toTableFqn}|${constraintName}`;
+        const existing = foreignKeysByConstraint.get(key);
+        if (existing) {
+          existing.fromColumns.push(fromColumnName);
+          existing.toColumns.push(toColumnName);
+        } else {
+          foreignKeysByConstraint.set(key, {
+            constraintName,
+            fromTableFqn: tableFqn,
+            fromColumns: [fromColumnName],
+            toTableFqn,
+            toColumns: [toColumnName],
+          });
+        }
+        continue;
+      }
+
+      if (row.constraint_type === 'u') {
+        const key = `${tableFqn}|${constraintName}`;
+        const existing = uniqueKeysByConstraint.get(key);
+        if (existing) {
+          this.appendColumnIfPresent(existing.columns, row.column_name);
+        } else {
+          const uniqueKey: SchemaUniqueKey = {
+            tableFqn,
+            constraintName,
+            columns: [],
+          };
+          this.appendColumnIfPresent(uniqueKey.columns, row.column_name);
+          uniqueKeysByConstraint.set(key, uniqueKey);
+        }
+        continue;
+      }
+
+      if (row.constraint_type === 'c') {
+        const key = `${tableFqn}|${constraintName}`;
+        const existing = checkConstraintsByConstraint.get(key);
+        if (existing) {
+          this.appendColumnIfPresent(existing.columns, row.column_name);
+        } else {
+          const checkConstraint: SchemaCheckConstraint = {
+            tableFqn,
+            constraintName,
+            columns: [],
+            expression: row.constraint_definition ?? '',
+          };
+          this.appendColumnIfPresent(checkConstraint.columns, row.column_name);
+          checkConstraintsByConstraint.set(key, checkConstraint);
+        }
+        continue;
+      }
+
+      if (row.constraint_type === 'x') {
+        const key = `${tableFqn}|${constraintName}`;
+        const existing = exclusionConstraintsByConstraint.get(key);
+        if (existing) {
+          this.appendColumnIfPresent(existing.columns, row.column_name);
+        } else {
+          const exclusionConstraint: SchemaExclusionConstraint = {
+            tableFqn,
+            constraintName,
+            columns: [],
+            definition: row.constraint_definition ?? '',
+          };
+          this.appendColumnIfPresent(exclusionConstraint.columns, row.column_name);
+          exclusionConstraintsByConstraint.set(key, exclusionConstraint);
+        }
       }
     }
 
     const primaryKeys = Array.from(primaryKeysByConstraint.values());
-    primaryKeys.sort((a, b) => {
-      const tableDiff = a.tableFqn.localeCompare(b.tableFqn);
-      if (tableDiff !== 0) {
-        return tableDiff;
-      }
-      return a.constraintName.localeCompare(b.constraintName);
-    });
-    return primaryKeys;
-  }
-
-  private async loadForeignKeys(
-    includeAllSchemas: boolean,
-    configuredSchemas: string[],
-    allowedTableSet: Set<string>,
-  ): Promise<SchemaForeignKey[]> {
-    const result = await this.postgresService.query<ForeignKeyRow>(
-      `
-        SELECT
-          LOWER(con.conname) AS constraint_name,
-          LOWER(src_ns.nspname) AS from_table_schema,
-          LOWER(src_cls.relname) AS from_table_name,
-          LOWER(src_att.attname) AS from_column_name,
-          LOWER(dst_ns.nspname) AS to_table_schema,
-          LOWER(dst_cls.relname) AS to_table_name,
-          LOWER(dst_att.attname) AS to_column_name,
-          src_cols.ordinality AS column_position
-        FROM pg_constraint AS con
-        JOIN pg_class AS src_cls
-          ON src_cls.oid = con.conrelid
-        JOIN pg_namespace AS src_ns
-          ON src_ns.oid = src_cls.relnamespace
-        JOIN pg_class AS dst_cls
-          ON dst_cls.oid = con.confrelid
-        JOIN pg_namespace AS dst_ns
-          ON dst_ns.oid = dst_cls.relnamespace
-        JOIN unnest(con.conkey) WITH ORDINALITY AS src_cols(attnum, ordinality)
-          ON TRUE
-        JOIN unnest(con.confkey) WITH ORDINALITY AS dst_cols(attnum, ordinality)
-          ON dst_cols.ordinality = src_cols.ordinality
-        JOIN pg_attribute AS src_att
-          ON src_att.attrelid = src_cls.oid
-         AND src_att.attnum = src_cols.attnum
-        JOIN pg_attribute AS dst_att
-          ON dst_att.attrelid = dst_cls.oid
-         AND dst_att.attnum = dst_cols.attnum
-        WHERE con.contype = 'f'
-          AND src_ns.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND dst_ns.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND ($1::boolean OR (src_ns.nspname = ANY($2::text[]) AND dst_ns.nspname = ANY($2::text[])))
-        ORDER BY from_table_schema, from_table_name, constraint_name, column_position
-      `,
-      [includeAllSchemas, configuredSchemas],
-    );
-
-    const foreignKeysByConstraint = new Map<string, SchemaForeignKey>();
-    for (const row of result.rows) {
-      const fromTableFqn =
-        `${row.from_table_schema.toLowerCase()}.${row.from_table_name.toLowerCase()}`;
-      const toTableFqn = `${row.to_table_schema.toLowerCase()}.${row.to_table_name.toLowerCase()}`;
-      if (!allowedTableSet.has(fromTableFqn) || !allowedTableSet.has(toTableFqn)) {
-        continue;
-      }
-
-      const constraintName = row.constraint_name.toLowerCase();
-      const key = `${fromTableFqn}|${toTableFqn}|${constraintName}`;
-      const existing = foreignKeysByConstraint.get(key);
-      if (existing) {
-        existing.fromColumns.push(row.from_column_name.toLowerCase());
-        existing.toColumns.push(row.to_column_name.toLowerCase());
-      } else {
-        foreignKeysByConstraint.set(key, {
-          constraintName,
-          fromTableFqn,
-          fromColumns: [row.from_column_name.toLowerCase()],
-          toTableFqn,
-          toColumns: [row.to_column_name.toLowerCase()],
-        });
-      }
-    }
+    primaryKeys.sort((a, b) => this.compareByTableAndConstraint(a, b));
 
     const foreignKeys = Array.from(foreignKeysByConstraint.values());
     foreignKeys.sort((a, b) => {
@@ -334,7 +447,43 @@ export class TableCatalogService {
 
       return a.constraintName.localeCompare(b.constraintName);
     });
-    return foreignKeys;
+
+    const uniqueKeys = Array.from(uniqueKeysByConstraint.values());
+    uniqueKeys.sort((a, b) => this.compareByTableAndConstraint(a, b));
+
+    const checkConstraints = Array.from(checkConstraintsByConstraint.values());
+    checkConstraints.sort((a, b) => this.compareByTableAndConstraint(a, b));
+
+    const exclusionConstraints = Array.from(exclusionConstraintsByConstraint.values());
+    exclusionConstraints.sort((a, b) => this.compareByTableAndConstraint(a, b));
+
+    return {
+      primaryKeys,
+      foreignKeys,
+      uniqueKeys,
+      checkConstraints,
+      exclusionConstraints,
+    };
+  }
+
+  private compareByTableAndConstraint(
+    left: { tableFqn: string; constraintName: string },
+    right: { tableFqn: string; constraintName: string },
+  ): number {
+    const tableDiff = left.tableFqn.localeCompare(right.tableFqn);
+    if (tableDiff !== 0) {
+      return tableDiff;
+    }
+
+    return left.constraintName.localeCompare(right.constraintName);
+  }
+
+  private appendColumnIfPresent(columns: string[], columnName: string | null): void {
+    if (!columnName) {
+      return;
+    }
+
+    columns.push(columnName.toLowerCase());
   }
 
   private buildTableDescription(
@@ -371,6 +520,10 @@ export class TableCatalogService {
       tables: [],
       primaryKeys: [],
       foreignKeys: [],
+      uniqueKeys: [],
+      checkConstraints: [],
+      exclusionConstraints: [],
+      columnRules: [],
     };
   }
 }

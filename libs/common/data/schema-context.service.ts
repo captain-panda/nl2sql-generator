@@ -103,15 +103,31 @@ export class SchemaContextService implements OnModuleInit {
         selectedTableSet.has(foreignKey.toTableFqn)
       );
     });
+    const uniqueKeys = allowedGraph.uniqueKeys.filter((uniqueKey) =>
+      selectedTableSet.has(uniqueKey.tableFqn),
+    );
+    const checkConstraints = allowedGraph.checkConstraints.filter(
+      (checkConstraint) => selectedTableSet.has(checkConstraint.tableFqn),
+    );
+    const exclusionConstraints = allowedGraph.exclusionConstraints.filter(
+      (exclusionConstraint) => selectedTableSet.has(exclusionConstraint.tableFqn),
+    );
+    const columnRules = allowedGraph.columnRules.filter((columnRule) =>
+      selectedTableSet.has(columnRule.tableFqn),
+    );
 
     this.logger.debug(
-      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length}`,
+      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length}`,
     );
 
     return {
       tables,
       primaryKeys,
       foreignKeys,
+      uniqueKeys,
+      checkConstraints,
+      exclusionConstraints,
+      columnRules,
     };
   }
 
@@ -530,6 +546,10 @@ export class SchemaContextService implements OnModuleInit {
       tables: [],
       primaryKeys: [],
       foreignKeys: [],
+      uniqueKeys: [],
+      checkConstraints: [],
+      exclusionConstraints: [],
+      columnRules: [],
     };
   }
 }

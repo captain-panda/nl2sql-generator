@@ -1,7 +1,87 @@
 import { AgentService } from './agent.service';
 
 describe('AgentService', () => {
-  it('includes structured relationships and join guidance in the system prompt', async () => {
+  const baseInput = {
+    prompt: 'Show child rows joined with parent rows',
+    title: 'Join report',
+    availableTables: [
+      {
+        tableFqn: 'spider_meta.child',
+        schemaName: 'spider_meta',
+        tableName: 'child',
+        description: 'Child table.',
+        columns: ['parent_id', 'parent_seq'],
+      },
+      {
+        tableFqn: 'spider_meta.parent',
+        schemaName: 'spider_meta',
+        tableName: 'parent',
+        description: 'Parent table.',
+        columns: ['id', 'seq'],
+      },
+    ],
+    primaryKeys: [
+      {
+        tableFqn: 'spider_meta.parent',
+        constraintName: 'parent_pkey',
+        columns: ['id', 'seq'],
+      },
+    ],
+    foreignKeys: [
+      {
+        constraintName: 'child_parent_fk',
+        fromTableFqn: 'spider_meta.child',
+        fromColumns: ['parent_id', 'parent_seq'],
+        toTableFqn: 'spider_meta.parent',
+        toColumns: ['id', 'seq'],
+      },
+    ],
+    uniqueKeys: [
+      {
+        tableFqn: 'spider_meta.child',
+        constraintName: 'child_parent_unique',
+        columns: ['parent_id', 'parent_seq'],
+      },
+    ],
+    checkConstraints: [
+      {
+        tableFqn: 'spider_meta.child',
+        constraintName: 'child_parent_id_check',
+        columns: ['parent_id'],
+        expression: 'CHECK (parent_id > 0)',
+      },
+    ],
+    exclusionConstraints: [
+      {
+        tableFqn: 'spider_meta.child',
+        constraintName: 'child_parent_excl',
+        columns: ['parent_id'],
+        definition: 'EXCLUDE USING gist (parent_id WITH =)',
+      },
+    ],
+    columnRules: [
+      {
+        tableFqn: 'spider_meta.child',
+        columnName: 'parent_id',
+        ruleType: 'NOT_NULL' as const,
+      },
+      {
+        tableFqn: 'spider_meta.child',
+        columnName: 'parent_id',
+        ruleType: 'DEFAULT' as const,
+        expression: '0',
+      },
+    ],
+  };
+
+  function createService(overrides?: {
+    completionCreate?: jest.Mock;
+    checkSql?: jest.Mock;
+  }): {
+    service: AgentService;
+    completionCreate: jest.Mock;
+    checkSql: jest.Mock;
+  } {
     const envService = {
       config: {
         OPENAI_API_KEY: 'test-key',
@@ -9,78 +89,174 @@ describe('AgentService', () => {
       },
     };
 
-    const service = new AgentService(envService as never);
-    const create = jest.fn().mockResolvedValue({
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({
-              sql: 'SELECT 1',
-              summary: 'Health check query.',
-            }),
+    const service = new AgentService(envService as never, {
+      checkSql: overrides?.checkSql ?? jest.fn().mockReturnValue([]),
+    } as never);
+
+    const completionCreate =
+      overrides?.completionCreate ??
+      jest.fn().mockResolvedValue({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                sql: 'SELECT 1',
+                summary: 'Health check query.',
+              }),
+            },
           },
-        },
-      ],
-    });
+        ],
+      });
 
     (service as any).openai = {
       chat: {
         completions: {
-          create,
+          create: completionCreate,
         },
       },
     };
 
-    const result = await service.generateSql({
-      prompt: 'Show child rows joined with parent rows',
-      title: 'Join report',
-      availableTables: [
-        {
-          tableFqn: 'spider_meta.child',
-          schemaName: 'spider_meta',
-          tableName: 'child',
-          description: 'Child table.',
-          columns: ['parent_id', 'parent_seq'],
-        },
-        {
-          tableFqn: 'spider_meta.parent',
-          schemaName: 'spider_meta',
-          tableName: 'parent',
-          description: 'Parent table.',
-          columns: ['id', 'seq'],
-        },
-      ],
-      primaryKeys: [
-        {
-          tableFqn: 'spider_meta.parent',
-          constraintName: 'parent_pkey',
-          columns: ['id', 'seq'],
-        },
-      ],
-      foreignKeys: [
-        {
-          constraintName: 'child_parent_fk',
-          fromTableFqn: 'spider_meta.child',
-          fromColumns: ['parent_id', 'parent_seq'],
-          toTableFqn: 'spider_meta.parent',
-          toColumns: ['id', 'seq'],
-        },
-      ],
-    });
+    return {
+      service,
+      completionCreate,
+      checkSql: (service as any).sqlConstraintCheckService.checkSql,
+    };
+  }
+
+  it('includes full compact constraint context in the system prompt', async () => {
+    const { service, completionCreate, checkSql } = createService();
+
+    const result = await service.generateSql(baseInput);
 
     expect(result).toEqual({
       sql: 'SELECT 1',
       summary: 'Health check query.',
     });
+    expect(completionCreate).toHaveBeenCalledTimes(1);
+    expect(checkSql).toHaveBeenCalledWith('SELECT 1', baseInput.foreignKeys);
 
-    const payload = create.mock.calls[0][0];
+    const payload = completionCreate.mock.calls[0][0];
     const systemPrompt = payload.messages[0].content as string;
-    expect(systemPrompt).toContain(
-      'When joins are required, prefer joins that follow the provided foreign-key to primary-key mappings.',
-    );
-    expect(systemPrompt).toContain('Structured relationships (machine-readable):');
+    expect(systemPrompt).toContain('Constraint context (machine-readable, scoped to selected tables):');
+    expect(systemPrompt).toContain('"spider_meta.child"');
     expect(systemPrompt).toContain('"primaryKeys"');
-    expect(systemPrompt).toContain('"foreignKeys"');
-    expect(systemPrompt).toContain('"constraintName": "child_parent_fk"');
+    expect(systemPrompt).toContain('"foreignKeysOutgoing"');
+    expect(systemPrompt).toContain('"uniqueKeys"');
+    expect(systemPrompt).toContain('"checkConstraints"');
+    expect(systemPrompt).toContain('"exclusionConstraints"');
+    expect(systemPrompt).toContain('"notNullColumns"');
+    expect(systemPrompt).toContain('"defaultExpressions"');
+    expect(systemPrompt).toContain(
+      'When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
+    );
+  });
+
+  it('retries once with deterministic violation feedback and returns retry SQL when fixed', async () => {
+    const completionCreate = jest
+      .fn()
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id',
+                summary: 'Partial join.',
+              }),
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
+                summary: 'Fixed composite join.',
+              }),
+            },
+          },
+        ],
+      });
+
+    const checkSql = jest
+      .fn()
+      .mockReturnValueOnce([
+        {
+          code: 'FK_COMPOSITE_PARTIAL_JOIN',
+          message: 'Composite FK missing one key pair.',
+        },
+      ])
+      .mockReturnValueOnce([]);
+
+    const { service } = createService({ completionCreate, checkSql });
+
+    const result = await service.generateSql(baseInput);
+
+    expect(completionCreate).toHaveBeenCalledTimes(2);
+    expect(checkSql).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({
+      sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
+      summary: 'Fixed composite join.',
+    });
+
+    const retryUserPrompt = completionCreate.mock.calls[1][0].messages[1].content as string;
+    expect(retryUserPrompt).toContain('The previous SQL failed deterministic constraint checks.');
+    expect(retryUserPrompt).toContain('[FK_COMPOSITE_PARTIAL_JOIN] Composite FK missing one key pair.');
+  });
+
+  it('returns second SQL and remains non-blocking when violations persist after retry', async () => {
+    const completionCreate = jest
+      .fn()
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq',
+                summary: 'Wrong pair.',
+              }),
+            },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq AND c.parent_seq = p.id',
+                summary: 'Still mismatched.',
+              }),
+            },
+          },
+        ],
+      });
+
+    const checkSql = jest
+      .fn()
+      .mockReturnValueOnce([
+        {
+          code: 'FK_COLUMN_MISMATCH',
+          message: 'Wrong FK pair in join.',
+        },
+      ])
+      .mockReturnValueOnce([
+        {
+          code: 'FK_COLUMN_MISMATCH',
+          message: 'Wrong FK pair in join.',
+        },
+      ]);
+
+    const { service } = createService({ completionCreate, checkSql });
+
+    const result = await service.generateSql(baseInput);
+
+    expect(completionCreate).toHaveBeenCalledTimes(2);
+    expect(checkSql).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({
+      sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq AND c.parent_seq = p.id',
+      summary: 'Still mismatched.',
+    });
   });
 });

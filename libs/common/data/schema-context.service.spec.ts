@@ -72,6 +72,100 @@ describe('SchemaContextService', () => {
     },
   ];
 
+  const uniqueKeys = [
+    {
+      tableFqn: 'spider_meta.train_gold_pairs',
+      constraintName: 'train_gold_pairs_db_id_key',
+      columns: ['db_id'],
+    },
+    {
+      tableFqn: 'spider_meta.dev_gold_pairs',
+      constraintName: 'dev_gold_pairs_db_id_key',
+      columns: ['db_id'],
+    },
+    {
+      tableFqn: 'academic.author',
+      constraintName: 'author_name_key',
+      columns: ['name'],
+    },
+    {
+      tableFqn: 'world.country',
+      constraintName: 'country_name_key',
+      columns: ['name'],
+    },
+  ];
+
+  const checkConstraints = [
+    {
+      tableFqn: 'spider_meta.train_gold_pairs',
+      constraintName: 'train_gold_pairs_id_check',
+      columns: ['id'],
+      expression: 'CHECK (id > 0)',
+    },
+    {
+      tableFqn: 'spider_meta.dev_gold_pairs',
+      constraintName: 'dev_gold_pairs_id_check',
+      columns: ['id'],
+      expression: 'CHECK (id > 0)',
+    },
+    {
+      tableFqn: 'academic.author',
+      constraintName: 'author_name_check',
+      columns: ['name'],
+      expression: `CHECK (name <> ''::text)`,
+    },
+    {
+      tableFqn: 'world.country',
+      constraintName: 'country_code_check',
+      columns: ['code'],
+      expression: `CHECK (code <> ''::text)`,
+    },
+  ];
+
+  const exclusionConstraints = [
+    {
+      tableFqn: 'spider_meta.train_gold_pairs',
+      constraintName: 'train_gold_pairs_excl',
+      columns: ['db_id'],
+      definition: 'EXCLUDE USING gist (db_id WITH =)',
+    },
+    {
+      tableFqn: 'world.country',
+      constraintName: 'country_name_excl',
+      columns: ['name'],
+      definition: 'EXCLUDE USING gist (name WITH =)',
+    },
+  ];
+
+  const columnRules = [
+    {
+      tableFqn: 'spider_meta.train_gold_pairs',
+      columnName: 'id',
+      ruleType: 'NOT_NULL' as const,
+    },
+    {
+      tableFqn: 'spider_meta.train_gold_pairs',
+      columnName: 'id',
+      ruleType: 'DEFAULT' as const,
+      expression: "nextval('spider_meta.train_gold_pairs_id_seq'::regclass)",
+    },
+    {
+      tableFqn: 'spider_meta.dev_gold_pairs',
+      columnName: 'id',
+      ruleType: 'NOT_NULL' as const,
+    },
+    {
+      tableFqn: 'academic.author',
+      columnName: 'aid',
+      ruleType: 'NOT_NULL' as const,
+    },
+    {
+      tableFqn: 'world.country',
+      columnName: 'code',
+      ruleType: 'NOT_NULL' as const,
+    },
+  ];
+
   function createService(overrides?: {
     postgresQuery?: jest.Mock;
     embeddingCreate?: jest.Mock;
@@ -99,6 +193,10 @@ describe('SchemaContextService', () => {
       tables,
       primaryKeys,
       foreignKeys,
+      uniqueKeys,
+      checkConstraints,
+      exclusionConstraints,
+      columnRules,
     };
     const tableCatalogService = {
       getAllowedSchemaGraph: jest.fn().mockResolvedValue(schemaGraph),
@@ -183,6 +281,47 @@ describe('SchemaContextService', () => {
         toColumns: ['id'],
       },
     ]);
+    expect(context.uniqueKeys.map((key) => key.tableFqn)).toEqual([
+      'spider_meta.train_gold_pairs',
+      'spider_meta.dev_gold_pairs',
+      'academic.author',
+    ]);
+    expect(context.checkConstraints.map((constraint) => constraint.tableFqn)).toEqual([
+      'spider_meta.train_gold_pairs',
+      'spider_meta.dev_gold_pairs',
+      'academic.author',
+    ]);
+    expect(context.exclusionConstraints).toEqual([
+      {
+        tableFqn: 'spider_meta.train_gold_pairs',
+        constraintName: 'train_gold_pairs_excl',
+        columns: ['db_id'],
+        definition: 'EXCLUDE USING gist (db_id WITH =)',
+      },
+    ]);
+    expect(context.columnRules).toEqual([
+      {
+        tableFqn: 'spider_meta.train_gold_pairs',
+        columnName: 'id',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'spider_meta.train_gold_pairs',
+        columnName: 'id',
+        ruleType: 'DEFAULT',
+        expression: "nextval('spider_meta.train_gold_pairs_id_seq'::regclass)",
+      },
+      {
+        tableFqn: 'spider_meta.dev_gold_pairs',
+        columnName: 'id',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'academic.author',
+        columnName: 'aid',
+        ruleType: 'NOT_NULL',
+      },
+    ]);
   });
 
   it('falls back to all schemas and skips prompt embedding when schema embeddings are empty', async () => {
@@ -200,6 +339,10 @@ describe('SchemaContextService', () => {
     expect(context.tables).toHaveLength(4);
     expect(context.primaryKeys).toHaveLength(4);
     expect(context.foreignKeys).toHaveLength(2);
+    expect(context.uniqueKeys).toHaveLength(4);
+    expect(context.checkConstraints).toHaveLength(4);
+    expect(context.exclusionConstraints).toHaveLength(2);
+    expect(context.columnRules).toHaveLength(5);
     expect(embeddingCreate).not.toHaveBeenCalled();
   });
 
@@ -218,6 +361,10 @@ describe('SchemaContextService', () => {
     expect(context.tables).toHaveLength(4);
     expect(context.primaryKeys).toHaveLength(4);
     expect(context.foreignKeys).toHaveLength(2);
+    expect(context.uniqueKeys).toHaveLength(4);
+    expect(context.checkConstraints).toHaveLength(4);
+    expect(context.exclusionConstraints).toHaveLength(2);
+    expect(context.columnRules).toHaveLength(5);
     expect(embeddingCreate).not.toHaveBeenCalled();
   });
 
@@ -228,6 +375,10 @@ describe('SchemaContextService', () => {
     expect(context.tables).toHaveLength(4);
     expect(context.primaryKeys).toHaveLength(4);
     expect(context.foreignKeys).toHaveLength(2);
+    expect(context.uniqueKeys).toHaveLength(4);
+    expect(context.checkConstraints).toHaveLength(4);
+    expect(context.exclusionConstraints).toHaveLength(2);
+    expect(context.columnRules).toHaveLength(5);
     expect(embeddingCreate).not.toHaveBeenCalled();
     expect(postgresQuery).not.toHaveBeenCalled();
   });

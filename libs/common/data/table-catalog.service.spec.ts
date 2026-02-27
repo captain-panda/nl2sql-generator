@@ -1,7 +1,7 @@
 import { TableCatalogService } from './table-catalog.service';
 
 describe('TableCatalogService', () => {
-  it('loads schema graph from metadata and caches results', async () => {
+  it('loads full schema graph from metadata and caches results', async () => {
     const envService = {
       allowedReportTableSchemas: ['*'],
     };
@@ -16,6 +16,8 @@ describe('TableCatalogService', () => {
               column_name: 'aid',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: "nextval('academic.author_aid_seq'::regclass)",
             },
             {
               table_schema: 'academic',
@@ -23,6 +25,8 @@ describe('TableCatalogService', () => {
               column_name: 'name',
               data_type: 'text',
               udt_name: 'text',
+              is_nullable: 'YES',
+              column_default: null,
             },
             {
               table_schema: 'academic',
@@ -30,6 +34,8 @@ describe('TableCatalogService', () => {
               column_name: 'book_id',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: "nextval('academic.book_book_id_seq'::regclass)",
             },
             {
               table_schema: 'academic',
@@ -37,44 +43,132 @@ describe('TableCatalogService', () => {
               column_name: 'author_id',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
+            },
+            {
+              table_schema: 'academic',
+              table_name: 'book',
+              column_name: 'price',
+              data_type: 'numeric',
+              udt_name: 'numeric',
+              is_nullable: 'YES',
+              column_default: '0',
             },
           ],
         });
       }
 
-      if (sql.includes("con.contype = 'p'")) {
+      if (sql.includes("con.contype IN ('p', 'f', 'u', 'c', 'x')")) {
         return Promise.resolve({
           rows: [
             {
+              constraint_type: 'p',
               constraint_name: 'author_pkey',
               table_schema: 'academic',
               table_name: 'author',
               column_name: 'aid',
               column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'PRIMARY KEY (aid)',
             },
             {
+              constraint_type: 'p',
               constraint_name: 'book_pkey',
               table_schema: 'academic',
               table_name: 'book',
               column_name: 'book_id',
               column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'PRIMARY KEY (book_id)',
             },
-          ],
-        });
-      }
-
-      if (sql.includes("con.contype = 'f'")) {
-        return Promise.resolve({
-          rows: [
             {
+              constraint_type: 'f',
               constraint_name: 'book_author_fk',
-              from_table_schema: 'academic',
-              from_table_name: 'book',
-              from_column_name: 'author_id',
-              to_table_schema: 'academic',
-              to_table_name: 'author',
-              to_column_name: 'aid',
+              table_schema: 'academic',
+              table_name: 'book',
+              column_name: 'author_id',
               column_position: 1,
+              ref_table_schema: 'academic',
+              ref_table_name: 'author',
+              ref_column_name: 'aid',
+              constraint_definition: 'FOREIGN KEY (author_id) REFERENCES academic.author(aid)',
+            },
+            {
+              constraint_type: 'u',
+              constraint_name: 'author_name_key',
+              table_schema: 'academic',
+              table_name: 'author',
+              column_name: 'name',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'UNIQUE (name)',
+            },
+            {
+              constraint_type: 'u',
+              constraint_name: 'book_author_price_key',
+              table_schema: 'academic',
+              table_name: 'book',
+              column_name: 'author_id',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'UNIQUE (author_id, price)',
+            },
+            {
+              constraint_type: 'u',
+              constraint_name: 'book_author_price_key',
+              table_schema: 'academic',
+              table_name: 'book',
+              column_name: 'price',
+              column_position: 2,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'UNIQUE (author_id, price)',
+            },
+            {
+              constraint_type: 'c',
+              constraint_name: 'author_name_check',
+              table_schema: 'academic',
+              table_name: 'author',
+              column_name: 'name',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: `CHECK (name <> ''::text)`,
+            },
+            {
+              constraint_type: 'c',
+              constraint_name: 'book_price_check',
+              table_schema: 'academic',
+              table_name: 'book',
+              column_name: 'price',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'CHECK (price >= 0::numeric)',
+            },
+            {
+              constraint_type: 'x',
+              constraint_name: 'book_excl',
+              table_schema: 'academic',
+              table_name: 'book',
+              column_name: 'author_id',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'EXCLUDE USING gist (author_id WITH =)',
             },
           ],
         });
@@ -89,22 +183,28 @@ describe('TableCatalogService', () => {
     const second = await service.getAllowedSchemaGraph();
     const tables = await service.getAllowedTables();
 
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(2);
     expect(second).toEqual(first);
     expect(tables).toEqual(first.tables);
-    expect(first.tables).toHaveLength(2);
-    expect(first.tables[0]).toMatchObject({
-      tableFqn: 'academic.author',
-      schemaName: 'academic',
-      tableName: 'author',
-      columns: ['aid', 'name'],
-    });
-    expect(first.tables[1]).toMatchObject({
-      tableFqn: 'academic.book',
-      schemaName: 'academic',
-      tableName: 'book',
-      columns: ['book_id', 'author_id'],
-    });
+
+    expect(first.tables).toEqual([
+      {
+        tableFqn: 'academic.author',
+        schemaName: 'academic',
+        tableName: 'author',
+        description: 'Table academic.author with columns: aid:integer, name:text.',
+        columns: ['aid', 'name'],
+      },
+      {
+        tableFqn: 'academic.book',
+        schemaName: 'academic',
+        tableName: 'book',
+        description:
+          'Table academic.book with columns: book_id:integer, author_id:integer, price:numeric.',
+        columns: ['book_id', 'author_id', 'price'],
+      },
+    ]);
+
     expect(first.primaryKeys).toEqual([
       {
         tableFqn: 'academic.author',
@@ -126,6 +226,75 @@ describe('TableCatalogService', () => {
         toColumns: ['aid'],
       },
     ]);
+    expect(first.uniqueKeys).toEqual([
+      {
+        tableFqn: 'academic.author',
+        constraintName: 'author_name_key',
+        columns: ['name'],
+      },
+      {
+        tableFqn: 'academic.book',
+        constraintName: 'book_author_price_key',
+        columns: ['author_id', 'price'],
+      },
+    ]);
+    expect(first.checkConstraints).toEqual([
+      {
+        tableFqn: 'academic.author',
+        constraintName: 'author_name_check',
+        columns: ['name'],
+        expression: `CHECK (name <> ''::text)`,
+      },
+      {
+        tableFqn: 'academic.book',
+        constraintName: 'book_price_check',
+        columns: ['price'],
+        expression: 'CHECK (price >= 0::numeric)',
+      },
+    ]);
+    expect(first.exclusionConstraints).toEqual([
+      {
+        tableFqn: 'academic.book',
+        constraintName: 'book_excl',
+        columns: ['author_id'],
+        definition: 'EXCLUDE USING gist (author_id WITH =)',
+      },
+    ]);
+    expect(first.columnRules).toEqual([
+      {
+        tableFqn: 'academic.author',
+        columnName: 'aid',
+        ruleType: 'DEFAULT',
+        expression: "nextval('academic.author_aid_seq'::regclass)",
+      },
+      {
+        tableFqn: 'academic.author',
+        columnName: 'aid',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'academic.book',
+        columnName: 'author_id',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'academic.book',
+        columnName: 'book_id',
+        ruleType: 'DEFAULT',
+        expression: "nextval('academic.book_book_id_seq'::regclass)",
+      },
+      {
+        tableFqn: 'academic.book',
+        columnName: 'book_id',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'academic.book',
+        columnName: 'price',
+        ruleType: 'DEFAULT',
+        expression: '0',
+      },
+    ]);
   });
 
   it('applies schema filter, preserves composite key order, and filters out foreign keys outside discovered tables', async () => {
@@ -143,6 +312,8 @@ describe('TableCatalogService', () => {
               column_name: 'id',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
             },
             {
               table_schema: 'spider_meta',
@@ -150,6 +321,8 @@ describe('TableCatalogService', () => {
               column_name: 'seq',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
             },
             {
               table_schema: 'spider_meta',
@@ -157,6 +330,8 @@ describe('TableCatalogService', () => {
               column_name: 'parent_id',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
             },
             {
               table_schema: 'spider_meta',
@@ -164,74 +339,139 @@ describe('TableCatalogService', () => {
               column_name: 'parent_seq',
               data_type: 'integer',
               udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
             },
           ],
         });
       }
 
-      if (sql.includes("con.contype = 'p'")) {
+      if (sql.includes("con.contype IN ('p', 'f', 'u', 'c', 'x')")) {
         return Promise.resolve({
           rows: [
             {
+              constraint_type: 'p',
               constraint_name: 'parent_pkey',
               table_schema: 'spider_meta',
               table_name: 'parent',
               column_name: 'id',
               column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'PRIMARY KEY (id, seq)',
             },
             {
+              constraint_type: 'p',
               constraint_name: 'parent_pkey',
               table_schema: 'spider_meta',
               table_name: 'parent',
               column_name: 'seq',
               column_position: 2,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'PRIMARY KEY (id, seq)',
             },
-          ],
-        });
-      }
-
-      if (sql.includes("con.contype = 'f'")) {
-        return Promise.resolve({
-          rows: [
             {
+              constraint_type: 'f',
               constraint_name: 'child_parent_fk',
-              from_table_schema: 'spider_meta',
-              from_table_name: 'child',
-              from_column_name: 'parent_id',
-              to_table_schema: 'spider_meta',
-              to_table_name: 'parent',
-              to_column_name: 'id',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_id',
               column_position: 1,
+              ref_table_schema: 'spider_meta',
+              ref_table_name: 'parent',
+              ref_column_name: 'id',
+              constraint_definition:
+                'FOREIGN KEY (parent_id, parent_seq) REFERENCES spider_meta.parent(id, seq)',
             },
             {
+              constraint_type: 'f',
               constraint_name: 'child_parent_fk',
-              from_table_schema: 'spider_meta',
-              from_table_name: 'child',
-              from_column_name: 'parent_seq',
-              to_table_schema: 'spider_meta',
-              to_table_name: 'parent',
-              to_column_name: 'seq',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_seq',
               column_position: 2,
+              ref_table_schema: 'spider_meta',
+              ref_table_name: 'parent',
+              ref_column_name: 'seq',
+              constraint_definition:
+                'FOREIGN KEY (parent_id, parent_seq) REFERENCES spider_meta.parent(id, seq)',
             },
             {
+              constraint_type: 'f',
               constraint_name: 'child_external_fk',
-              from_table_schema: 'spider_meta',
-              from_table_name: 'child',
-              from_column_name: 'parent_id',
-              to_table_schema: 'world',
-              to_table_name: 'country',
-              to_column_name: 'code',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_id',
               column_position: 1,
+              ref_table_schema: 'world',
+              ref_table_name: 'country',
+              ref_column_name: 'code',
+              constraint_definition:
+                'FOREIGN KEY (parent_id, parent_seq) REFERENCES world.country(code, region)',
             },
             {
+              constraint_type: 'f',
               constraint_name: 'child_external_fk',
-              from_table_schema: 'spider_meta',
-              from_table_name: 'child',
-              from_column_name: 'parent_seq',
-              to_table_schema: 'world',
-              to_table_name: 'country',
-              to_column_name: 'region',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_seq',
               column_position: 2,
+              ref_table_schema: 'world',
+              ref_table_name: 'country',
+              ref_column_name: 'region',
+              constraint_definition:
+                'FOREIGN KEY (parent_id, parent_seq) REFERENCES world.country(code, region)',
+            },
+            {
+              constraint_type: 'u',
+              constraint_name: 'child_parent_unique',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_id',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'UNIQUE (parent_id, parent_seq)',
+            },
+            {
+              constraint_type: 'u',
+              constraint_name: 'child_parent_unique',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_seq',
+              column_position: 2,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'UNIQUE (parent_id, parent_seq)',
+            },
+            {
+              constraint_type: 'c',
+              constraint_name: 'child_parent_check',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_id',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'CHECK (parent_id > 0)',
+            },
+            {
+              constraint_type: 'x',
+              constraint_name: 'child_parent_excl',
+              table_schema: 'spider_meta',
+              table_name: 'child',
+              column_name: 'parent_id',
+              column_position: 1,
+              ref_table_schema: null,
+              ref_table_name: null,
+              ref_column_name: null,
+              constraint_definition: 'EXCLUDE USING gist (parent_id WITH =)',
             },
           ],
         });
@@ -246,14 +486,11 @@ describe('TableCatalogService', () => {
     expect(query).toHaveBeenCalledWith(expect.stringContaining('t.table_schema = ANY'), [
       ['spider_meta'],
     ]);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("con.contype = 'p'"), [
-      false,
-      ['spider_meta'],
-    ]);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining("con.contype = 'f'"), [
-      false,
-      ['spider_meta'],
-    ]);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining("con.contype IN ('p', 'f', 'u', 'c', 'x')"),
+      [false, ['spider_meta']],
+    );
+
     expect(schemaGraph.primaryKeys).toEqual([
       {
         tableFqn: 'spider_meta.parent',
@@ -268,6 +505,51 @@ describe('TableCatalogService', () => {
         fromColumns: ['parent_id', 'parent_seq'],
         toTableFqn: 'spider_meta.parent',
         toColumns: ['id', 'seq'],
+      },
+    ]);
+    expect(schemaGraph.uniqueKeys).toEqual([
+      {
+        tableFqn: 'spider_meta.child',
+        constraintName: 'child_parent_unique',
+        columns: ['parent_id', 'parent_seq'],
+      },
+    ]);
+    expect(schemaGraph.checkConstraints).toEqual([
+      {
+        tableFqn: 'spider_meta.child',
+        constraintName: 'child_parent_check',
+        columns: ['parent_id'],
+        expression: 'CHECK (parent_id > 0)',
+      },
+    ]);
+    expect(schemaGraph.exclusionConstraints).toEqual([
+      {
+        tableFqn: 'spider_meta.child',
+        constraintName: 'child_parent_excl',
+        columns: ['parent_id'],
+        definition: 'EXCLUDE USING gist (parent_id WITH =)',
+      },
+    ]);
+    expect(schemaGraph.columnRules).toEqual([
+      {
+        tableFqn: 'spider_meta.child',
+        columnName: 'parent_id',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'spider_meta.child',
+        columnName: 'parent_seq',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'spider_meta.parent',
+        columnName: 'id',
+        ruleType: 'NOT_NULL',
+      },
+      {
+        tableFqn: 'spider_meta.parent',
+        columnName: 'seq',
+        ruleType: 'NOT_NULL',
       },
     ]);
   });
