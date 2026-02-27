@@ -44,11 +44,12 @@ export class ReportingService {
 
     try {
       const schemaContextStartMs = Date.now();
-      const availableTables = await this.schemaContextService.getTablesForPrompt(prompt);
+      const schemaContext = await this.schemaContextService.getContextForPrompt(prompt);
+      const availableTables = schemaContext.tables;
       const selectedSchemas =
         this.schemaContextService.getSchemaNamesFromTables(availableTables);
       this.logger.debug(
-        `Schema context resolved. durationMs=${Date.now() - schemaContextStartMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} tableCount=${availableTables.length}`,
+        `Schema context resolved. durationMs=${Date.now() - schemaContextStartMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} tableCount=${availableTables.length} primaryKeyCount=${schemaContext.primaryKeys.length} foreignKeyCount=${schemaContext.foreignKeys.length}`,
       );
 
       const sqlGenerationStartMs = Date.now();
@@ -56,6 +57,8 @@ export class ReportingService {
         prompt,
         title,
         availableTables,
+        primaryKeys: schemaContext.primaryKeys,
+        foreignKeys: schemaContext.foreignKeys,
       });
       this.logger.debug(
         `SQL generated. durationMs=${Date.now() - sqlGenerationStartMs} sql=${agentOutput.sql}`,

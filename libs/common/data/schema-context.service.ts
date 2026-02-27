@@ -5,7 +5,7 @@ import OpenAI from 'openai';
 
 import { EnvService } from '@common/config/env';
 import { FALLBACK_SCHEMA_DESCRIPTION } from '@common/constants';
-import { SchemaContextTable } from '@common/types';
+import { SchemaContextGraph, SchemaContextTable } from '@common/types';
 import { toPgVectorLiteral } from '@common/utils';
 
 import { PostgresService } from './postgres.service';
@@ -60,18 +60,23 @@ export class SchemaContextService implements OnModuleInit {
   }
 
   async getAllowedTables(): Promise<SchemaContextTable[]> {
-    return this.tableCatalogService.getAllowedTables();
+    const graph = await this.getAllowedSchemaGraph();
+    return graph.tables;
   }
 
-  async getTablesForPrompt(prompt: string): Promise<SchemaContextTable[]> {
+  async getAllowedSchemaGraph(): Promise<SchemaContextGraph> {
+    return this.tableCatalogService.getAllowedSchemaGraph();
+  }
+
+  async getContextForPrompt(prompt: string): Promise<SchemaContextGraph> {
     const startMs = Date.now();
-    const allowedTables = await this.getAllowedTables();
-    if (!allowedTables.length) {
+    const allowedGraph = await this.getAllowedSchemaGraph();
+    if (!allowedGraph.tables.length) {
       this.logger.warn('No allowed report tables discovered from metadata.');
-      return [];
+      return this.buildEmptyGraph();
     }
 
-    const schemasByTable = this.groupTablesBySchema(allowedTables);
+    const schemasByTable = this.groupTablesBySchema(allowedGraph.tables);
     const allSchemas = Array.from(schemasByTable.keys()).sort();
 
     let selectedSchemas: string[] = allSchemas;
@@ -85,14 +90,34 @@ export class SchemaContextService implements OnModuleInit {
     }
 
     const selectedSchemaSet = new Set(selectedSchemas);
-    const scopedTables = allowedTables.filter((table) =>
+    const tables = allowedGraph.tables.filter((table) =>
       selectedSchemaSet.has(table.schemaName),
     );
+    const selectedTableSet = new Set(tables.map((table) => table.tableFqn));
+    const primaryKeys = allowedGraph.primaryKeys.filter((primaryKey) =>
+      selectedTableSet.has(primaryKey.tableFqn),
+    );
+    const foreignKeys = allowedGraph.foreignKeys.filter((foreignKey) => {
+      return (
+        selectedTableSet.has(foreignKey.fromTableFqn) &&
+        selectedTableSet.has(foreignKey.toTableFqn)
+      );
+    });
 
     this.logger.debug(
-      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${scopedTables.length}`,
+      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length}`,
     );
-    return scopedTables;
+
+    return {
+      tables,
+      primaryKeys,
+      foreignKeys,
+    };
+  }
+
+  async getTablesForPrompt(prompt: string): Promise<SchemaContextTable[]> {
+    const context = await this.getContextForPrompt(prompt);
+    return context.tables;
   }
 
   async refreshSchemaEmbeddings(): Promise<void> {
@@ -498,5 +523,13 @@ export class SchemaContextService implements OnModuleInit {
     return Array.from(new Set(tables.map((table) => table.schemaName))).sort(
       (a, b) => a.localeCompare(b),
     );
+  }
+
+  private buildEmptyGraph(): SchemaContextGraph {
+    return {
+      tables: [],
+      primaryKeys: [],
+      foreignKeys: [],
+    };
   }
 }

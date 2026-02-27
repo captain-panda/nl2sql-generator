@@ -3,7 +3,12 @@ import OpenAI from "openai";
 import { z } from "zod";
 
 import { EnvService } from "@common/config/env";
-import { AgentSqlOutput, SchemaContextTable } from "@common/types";
+import {
+  AgentSqlOutput,
+  SchemaContextTable,
+  SchemaForeignKey,
+  SchemaPrimaryKey,
+} from "@common/types";
 import { getErrorMessage } from "@common/utils";
 
 const agentSqlSchema = z.object({
@@ -15,6 +20,8 @@ interface GenerateSqlInput {
   prompt: string;
   title?: string;
   availableTables: SchemaContextTable[];
+  primaryKeys: SchemaPrimaryKey[];
+  foreignKeys: SchemaForeignKey[];
 }
 
 @Injectable()
@@ -29,7 +36,7 @@ export class AgentService {
   async generateSql(input: GenerateSqlInput): Promise<AgentSqlOutput> {
     const startMs = Date.now();
     this.logger.debug(
-      `SQL generation started. titleProvided=${Boolean(input.title)} promptLength=${input.prompt.length} availableTableCount=${input.availableTables.length}`,
+      `SQL generation started. titleProvided=${Boolean(input.title)} promptLength=${input.prompt.length} availableTableCount=${input.availableTables.length} primaryKeyCount=${input.primaryKeys.length} foreignKeyCount=${input.foreignKeys.length}`,
     );
 
     const context = input.availableTables
@@ -40,6 +47,15 @@ export class AgentService {
           }`,
       )
       .join("\n");
+
+    const relationshipContext = JSON.stringify(
+      {
+        primaryKeys: input.primaryKeys,
+        foreignKeys: input.foreignKeys,
+      },
+      null,
+      2,
+    );
 
     const systemPrompt = [
       "You are a PostgreSQL analytics SQL generator.",
@@ -60,8 +76,11 @@ export class AgentService {
       "9) Use column types from the table context.",
       "10) If numeric comparison/sort/aggregation is needed on text/varchar columns, cast safely.",
       "   - Prefer NULLIF(regexp_replace(column, '[^0-9.-]', '', 'g'), '')::numeric for dirty numeric text values.",
+      "11) When joins are required, prefer joins that follow the provided foreign-key to primary-key mappings.",
       "Available reporting tables (all tables from selected schemas):",
       context || "- none",
+      "Structured relationships (machine-readable):",
+      relationshipContext,
     ].join("\n");
 
     const userPrompt = [

@@ -32,6 +32,46 @@ describe('SchemaContextService', () => {
     },
   ];
 
+  const primaryKeys = [
+    {
+      tableFqn: 'spider_meta.train_gold_pairs',
+      constraintName: 'train_gold_pairs_pkey',
+      columns: ['id'],
+    },
+    {
+      tableFqn: 'spider_meta.dev_gold_pairs',
+      constraintName: 'dev_gold_pairs_pkey',
+      columns: ['id'],
+    },
+    {
+      tableFqn: 'academic.author',
+      constraintName: 'author_pkey',
+      columns: ['aid'],
+    },
+    {
+      tableFqn: 'world.country',
+      constraintName: 'country_pkey',
+      columns: ['code'],
+    },
+  ];
+
+  const foreignKeys = [
+    {
+      constraintName: 'dev_to_train_fk',
+      fromTableFqn: 'spider_meta.dev_gold_pairs',
+      fromColumns: ['id'],
+      toTableFqn: 'spider_meta.train_gold_pairs',
+      toColumns: ['id'],
+    },
+    {
+      constraintName: 'train_to_country_fk',
+      fromTableFqn: 'spider_meta.train_gold_pairs',
+      fromColumns: ['db_id'],
+      toTableFqn: 'world.country',
+      toColumns: ['code'],
+    },
+  ];
+
   function createService(overrides?: {
     postgresQuery?: jest.Mock;
     embeddingCreate?: jest.Mock;
@@ -55,7 +95,13 @@ describe('SchemaContextService', () => {
       query: postgresQuery,
     };
 
+    const schemaGraph = {
+      tables,
+      primaryKeys,
+      foreignKeys,
+    };
     const tableCatalogService = {
+      getAllowedSchemaGraph: jest.fn().mockResolvedValue(schemaGraph),
       getAllowedTables: jest.fn().mockResolvedValue(tables),
     };
 
@@ -83,7 +129,7 @@ describe('SchemaContextService', () => {
     return { service, postgresQuery, embeddingCreate, tableCatalogService };
   }
 
-  it('returns all tables from top-2 selected schemas when schema embeddings are available', async () => {
+  it('returns scoped context from top-2 selected schemas when schema embeddings are available', async () => {
     const postgresQuery = jest.fn().mockImplementation((sql: string) => {
       if (sql.includes('SELECT 1 AS available FROM public.report_schema_embeddings')) {
         return Promise.resolve({ rows: [{ available: 1 }] });
@@ -108,7 +154,7 @@ describe('SchemaContextService', () => {
     });
 
     const { service, embeddingCreate } = createService({ postgresQuery });
-    const scopedTables = await service.getTablesForPrompt('top train gold queries');
+    const context = await service.getContextForPrompt('top train gold queries');
 
     expect(embeddingCreate).toHaveBeenCalledTimes(1);
     expect(postgresQuery).toHaveBeenCalledWith(
@@ -118,10 +164,24 @@ describe('SchemaContextService', () => {
       expect.stringContaining('FROM public.report_schema_embeddings'),
       [expect.arrayContaining(['academic', 'spider_meta', 'world']), expect.any(String), 8, expect.any(String)],
     );
-    expect(scopedTables.map((table) => table.tableFqn)).toEqual([
+    expect(context.tables.map((table) => table.tableFqn)).toEqual([
       'spider_meta.train_gold_pairs',
       'spider_meta.dev_gold_pairs',
       'academic.author',
+    ]);
+    expect(context.primaryKeys.map((key) => key.tableFqn)).toEqual([
+      'spider_meta.train_gold_pairs',
+      'spider_meta.dev_gold_pairs',
+      'academic.author',
+    ]);
+    expect(context.foreignKeys).toEqual([
+      {
+        constraintName: 'dev_to_train_fk',
+        fromTableFqn: 'spider_meta.dev_gold_pairs',
+        fromColumns: ['id'],
+        toTableFqn: 'spider_meta.train_gold_pairs',
+        toColumns: ['id'],
+      },
     ]);
   });
 
@@ -135,19 +195,11 @@ describe('SchemaContextService', () => {
     });
     const { service, embeddingCreate } = createService({ postgresQuery });
 
-    const scopedTables = await service.getTablesForPrompt(
-      'show train gold sql query by db',
-    );
+    const context = await service.getContextForPrompt('show train gold sql query by db');
 
-    expect(scopedTables).toHaveLength(4);
-    expect(scopedTables.map((table) => table.tableFqn)).toEqual(
-      expect.arrayContaining([
-        'spider_meta.train_gold_pairs',
-        'spider_meta.dev_gold_pairs',
-        'academic.author',
-        'world.country',
-      ]),
-    );
+    expect(context.tables).toHaveLength(4);
+    expect(context.primaryKeys).toHaveLength(4);
+    expect(context.foreignKeys).toHaveLength(2);
     expect(embeddingCreate).not.toHaveBeenCalled();
   });
 
@@ -161,19 +213,37 @@ describe('SchemaContextService', () => {
     });
     const { service, embeddingCreate } = createService({ postgresQuery });
 
-    const scopedTables = await service.getTablesForPrompt('show author records');
+    const context = await service.getContextForPrompt('show author records');
 
-    expect(scopedTables).toHaveLength(4);
+    expect(context.tables).toHaveLength(4);
+    expect(context.primaryKeys).toHaveLength(4);
+    expect(context.foreignKeys).toHaveLength(2);
     expect(embeddingCreate).not.toHaveBeenCalled();
   });
 
   it('returns all schemas when prompt is empty', async () => {
     const { service, postgresQuery, embeddingCreate } = createService();
-    const scopedTables = await service.getTablesForPrompt('');
+    const context = await service.getContextForPrompt('');
 
-    expect(scopedTables).toHaveLength(4);
+    expect(context.tables).toHaveLength(4);
+    expect(context.primaryKeys).toHaveLength(4);
+    expect(context.foreignKeys).toHaveLength(2);
     expect(embeddingCreate).not.toHaveBeenCalled();
     expect(postgresQuery).not.toHaveBeenCalled();
+  });
+
+  it('returns tables-only view through getTablesForPrompt wrapper', async () => {
+    const { service } = createService();
+    const scopedTables = await service.getTablesForPrompt('');
+
+    expect(scopedTables.map((table) => table.tableFqn)).toEqual(
+      expect.arrayContaining([
+        'spider_meta.train_gold_pairs',
+        'spider_meta.dev_gold_pairs',
+        'academic.author',
+        'world.country',
+      ]),
+    );
   });
 
   it('does not start embedding bootstrap on module init when mode is manual', () => {

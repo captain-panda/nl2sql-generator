@@ -14,15 +14,25 @@ describe('ReportingService', () => {
     };
 
     const schemaContextService = {
-      getTablesForPrompt: jest.fn().mockResolvedValue([
-        {
-          tableFqn: 'spider_meta.train_gold_pairs',
-          schemaName: 'spider_meta',
-          tableName: 'train_gold_pairs',
-          description: 'Spider train gold SQL pairs.',
-          columns: ['id', 'db_id', 'sql_query'],
-        },
-      ]),
+      getContextForPrompt: jest.fn().mockResolvedValue({
+        tables: [
+          {
+            tableFqn: 'spider_meta.train_gold_pairs',
+            schemaName: 'spider_meta',
+            tableName: 'train_gold_pairs',
+            description: 'Spider train gold SQL pairs.',
+            columns: ['id', 'db_id', 'sql_query'],
+          },
+        ],
+        primaryKeys: [
+          {
+            tableFqn: 'spider_meta.train_gold_pairs',
+            constraintName: 'train_gold_pairs_pkey',
+            columns: ['id'],
+          },
+        ],
+        foreignKeys: [],
+      }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
 
@@ -73,6 +83,27 @@ describe('ReportingService', () => {
     expect(response.result.rows[0]).toEqual(
       expect.objectContaining({ db_id: 'scholar' }),
     );
+    expect(agentService.generateSql).toHaveBeenCalledWith({
+      prompt,
+      title: 'Spider KPI report',
+      availableTables: [
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          schemaName: 'spider_meta',
+          tableName: 'train_gold_pairs',
+          description: 'Spider train gold SQL pairs.',
+          columns: ['id', 'db_id', 'sql_query'],
+        },
+      ],
+      primaryKeys: [
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          constraintName: 'train_gold_pairs_pkey',
+          columns: ['id'],
+        },
+      ],
+      foreignKeys: [],
+    });
   });
 
   it('returns bad request for SQL guard errors', async () => {
@@ -82,15 +113,19 @@ describe('ReportingService', () => {
     };
 
     const schemaContextService = {
-      getTablesForPrompt: jest.fn().mockResolvedValue([
-        {
-          tableFqn: 'spider_meta.train_gold_pairs',
-          schemaName: 'spider_meta',
-          tableName: 'train_gold_pairs',
-          description: 'Spider train gold SQL pairs.',
-          columns: ['id', 'db_id', 'sql_query'],
-        },
-      ]),
+      getContextForPrompt: jest.fn().mockResolvedValue({
+        tables: [
+          {
+            tableFqn: 'spider_meta.train_gold_pairs',
+            schemaName: 'spider_meta',
+            tableName: 'train_gold_pairs',
+            description: 'Spider train gold SQL pairs.',
+            columns: ['id', 'db_id', 'sql_query'],
+          },
+        ],
+        primaryKeys: [],
+        foreignKeys: [],
+      }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
 
@@ -140,15 +175,19 @@ describe('ReportingService', () => {
     };
 
     const schemaContextService = {
-      getTablesForPrompt: jest.fn().mockResolvedValue([
-        {
-          tableFqn: 'spider_meta.train_gold_pairs',
-          schemaName: 'spider_meta',
-          tableName: 'train_gold_pairs',
-          description: 'Spider train gold SQL pairs.',
-          columns: ['id', 'db_id', 'sql_query'],
-        },
-      ]),
+      getContextForPrompt: jest.fn().mockResolvedValue({
+        tables: [
+          {
+            tableFqn: 'spider_meta.train_gold_pairs',
+            schemaName: 'spider_meta',
+            tableName: 'train_gold_pairs',
+            description: 'Spider train gold SQL pairs.',
+            columns: ['id', 'db_id', 'sql_query'],
+          },
+        ],
+        primaryKeys: [],
+        foreignKeys: [],
+      }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
 
