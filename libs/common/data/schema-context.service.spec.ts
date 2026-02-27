@@ -170,6 +170,7 @@ describe('SchemaContextService', () => {
     postgresQuery?: jest.Mock;
     embeddingCreate?: jest.Mock;
     bootstrapMode?: 'manual' | 'startup';
+    schemaSummaryMap?: Record<string, string>;
   }) {
     const envService = {
       config: {
@@ -178,6 +179,10 @@ describe('SchemaContextService', () => {
         PGVECTOR_TOP_K: 8,
       },
       schemaEmbeddingBootstrapMode: overrides?.bootstrapMode ?? 'manual',
+      schemaSummaryMap: overrides?.schemaSummaryMap ?? {
+        spider_meta: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+        academic: 'Academic publication graph with papers, authors, and citations.',
+      },
     };
 
     const postgresQuery =
@@ -197,6 +202,7 @@ describe('SchemaContextService', () => {
       checkConstraints,
       exclusionConstraints,
       columnRules,
+      schemaSummaries: [],
     };
     const tableCatalogService = {
       getAllowedSchemaGraph: jest.fn().mockResolvedValue(schemaGraph),
@@ -322,6 +328,16 @@ describe('SchemaContextService', () => {
         ruleType: 'NOT_NULL',
       },
     ]);
+    expect(context.schemaSummaries).toEqual([
+      {
+        schemaName: 'academic',
+        summary: 'Academic publication graph with papers, authors, and citations.',
+      },
+      {
+        schemaName: 'spider_meta',
+        summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+      },
+    ]);
   });
 
   it('falls back to all schemas and skips prompt embedding when schema embeddings are empty', async () => {
@@ -343,6 +359,20 @@ describe('SchemaContextService', () => {
     expect(context.checkConstraints).toHaveLength(4);
     expect(context.exclusionConstraints).toHaveLength(2);
     expect(context.columnRules).toHaveLength(5);
+    expect(context.schemaSummaries).toEqual([
+      {
+        schemaName: 'academic',
+        summary: 'Academic publication graph with papers, authors, and citations.',
+      },
+      {
+        schemaName: 'spider_meta',
+        summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+      },
+      {
+        schemaName: 'world',
+        summary: 'Schema world contains domain data across 1 tables.',
+      },
+    ]);
     expect(embeddingCreate).not.toHaveBeenCalled();
   });
 
@@ -365,6 +395,20 @@ describe('SchemaContextService', () => {
     expect(context.checkConstraints).toHaveLength(4);
     expect(context.exclusionConstraints).toHaveLength(2);
     expect(context.columnRules).toHaveLength(5);
+    expect(context.schemaSummaries).toEqual([
+      {
+        schemaName: 'academic',
+        summary: 'Academic publication graph with papers, authors, and citations.',
+      },
+      {
+        schemaName: 'spider_meta',
+        summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+      },
+      {
+        schemaName: 'world',
+        summary: 'Schema world contains domain data across 1 tables.',
+      },
+    ]);
     expect(embeddingCreate).not.toHaveBeenCalled();
   });
 
@@ -379,8 +423,52 @@ describe('SchemaContextService', () => {
     expect(context.checkConstraints).toHaveLength(4);
     expect(context.exclusionConstraints).toHaveLength(2);
     expect(context.columnRules).toHaveLength(5);
+    expect(context.schemaSummaries).toEqual([
+      {
+        schemaName: 'academic',
+        summary: 'Academic publication graph with papers, authors, and citations.',
+      },
+      {
+        schemaName: 'spider_meta',
+        summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+      },
+      {
+        schemaName: 'world',
+        summary: 'Schema world contains domain data across 1 tables.',
+      },
+    ]);
     expect(embeddingCreate).not.toHaveBeenCalled();
     expect(postgresQuery).not.toHaveBeenCalled();
+  });
+
+  it('includes configured schema summary in descriptor text and metadata hash', () => {
+    const { service: serviceWithDefaultSummary } = createService();
+    const descriptorsWithDefaultSummary = (serviceWithDefaultSummary as any).buildSchemaDescriptors(
+      tables,
+    );
+    const spiderDefault = descriptorsWithDefaultSummary.find(
+      (descriptor: { schemaName: string }) => descriptor.schemaName === 'spider_meta',
+    );
+
+    const { service: serviceWithOverrideSummary } = createService({
+      schemaSummaryMap: {
+        spider_meta: 'OVERRIDE summary for spider metadata.',
+      },
+    });
+    const descriptorsWithOverrideSummary = (serviceWithOverrideSummary as any).buildSchemaDescriptors(
+      tables,
+    );
+    const spiderOverride = descriptorsWithOverrideSummary.find(
+      (descriptor: { schemaName: string }) => descriptor.schemaName === 'spider_meta',
+    );
+
+    expect(spiderDefault.description).toContain(
+      'Summary: Spider benchmark metadata and split-specific NL↔SQL examples.',
+    );
+    expect(spiderOverride.description).toContain(
+      'Summary: OVERRIDE summary for spider metadata.',
+    );
+    expect(spiderDefault.metadataHash).not.toEqual(spiderOverride.metadataHash);
   });
 
   it('returns tables-only view through getTablesForPrompt wrapper', async () => {

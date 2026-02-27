@@ -42,6 +42,12 @@ describe('ReportingService', () => {
             ruleType: 'NOT_NULL',
           },
         ],
+        schemaSummaries: [
+          {
+            schemaName: 'spider_meta',
+            summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+          },
+        ],
       }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
@@ -123,6 +129,12 @@ describe('ReportingService', () => {
           ruleType: 'NOT_NULL',
         },
       ],
+      schemaSummaries: [
+        {
+          schemaName: 'spider_meta',
+          summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+        },
+      ],
     });
   });
 
@@ -149,6 +161,12 @@ describe('ReportingService', () => {
         checkConstraints: [],
         exclusionConstraints: [],
         columnRules: [],
+        schemaSummaries: [
+          {
+            schemaName: 'spider_meta',
+            summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+          },
+        ],
       }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };
@@ -215,6 +233,12 @@ describe('ReportingService', () => {
         checkConstraints: [],
         exclusionConstraints: [],
         columnRules: [],
+        schemaSummaries: [
+          {
+            schemaName: 'spider_meta',
+            summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+          },
+        ],
       }),
       getSchemaNamesFromTables: jest.fn().mockReturnValue(['spider_meta']),
     };

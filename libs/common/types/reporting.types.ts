@@ -61,6 +61,11 @@ export interface SchemaColumnRule {
   expression?: string;
 }
 
+export interface SchemaSummary {
+  schemaName: string;
+  summary: string;
+}
+
 export interface SchemaContextGraph {
   tables: SchemaContextTable[];
   primaryKeys: SchemaPrimaryKey[];
@@ -69,6 +74,7 @@ export interface SchemaContextGraph {
   checkConstraints: SchemaCheckConstraint[];
   exclusionConstraints: SchemaExclusionConstraint[];
   columnRules: SchemaColumnRule[];
+  schemaSummaries: SchemaSummary[];
 }
 
 export interface AgentSqlOutput {

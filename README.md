@@ -23,6 +23,12 @@ Manual refresh of schema embeddings (default mode):
 npm run refresh:schemas
 ```
 
+Schema summary map minification (for `SCHEMA_SUMMARY_MAP` env):
+
+```bash
+node -e "const fs=require('fs');const data=JSON.parse(fs.readFileSync('docs/schema-summary-map.json','utf8'));process.stdout.write(JSON.stringify(data));"
+```
+
 ## Dev Debugging
 
 ```bash
@@ -69,6 +75,9 @@ npm run start:debug
 - Prompt processing selects top 2 relevant schemas from schema embeddings, then includes all tables from those schemas.
 - If schema embedding retrieval fails or is unavailable, runtime falls back to all discovered schemas.
 - If schema embeddings are unavailable, prompt-time embedding generation is skipped and fallback is used directly.
+- Schema summaries are sourced from `SCHEMA_SUMMARY_MAP` (JSON object text) with deterministic fallback for missing schemas.
+- Canonical summary map file is `docs/schema-summary-map.json` (pretty-printed for maintenance).
+- When schema summary text changes, run `npm run refresh:schemas` to regenerate summary-enriched schema embeddings.
 - Default `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` avoids startup embedding refresh and token use.
 - Run `npm run refresh:schemas` to update schema embeddings explicitly.
 - Set `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=startup` to restore automatic startup refresh.

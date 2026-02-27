@@ -33,6 +33,52 @@ const schemaEmbeddingBootstrapModeSchema = z
   .enum(['manual', 'startup'])
   .default('manual');
 
+const schemaSummaryMapFromJson = z
+  .string()
+  .default('{}')
+  .transform((value, context) => {
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Must be valid JSON object text.',
+      });
+      return z.NEVER;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Must be a JSON object of {"schema_name":"summary"} entries.',
+      });
+      return z.NEVER;
+    }
+
+    const normalizedMap: Record<string, string> = {};
+    for (const [rawKey, rawValue] of Object.entries(parsed)) {
+      if (typeof rawValue !== 'string') {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Invalid summary for key "${rawKey}". All values must be strings.`,
+        });
+        return z.NEVER;
+      }
+
+      const normalizedKey = rawKey.trim().toLowerCase();
+      const normalizedValue = rawValue.trim();
+      if (!normalizedKey || !normalizedValue) {
+        continue;
+      }
+
+      normalizedMap[normalizedKey] = normalizedValue;
+    }
+
+    return normalizedMap;
+  });
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
 
@@ -58,6 +104,7 @@ const envSchema = z.object({
 
   SCHEMA_EMBEDDING_BOOTSTRAP_MODE: schemaEmbeddingBootstrapModeSchema,
   ALLOWED_REPORT_TABLE_SCHEMAS: z.string().min(1).default('*'),
+  SCHEMA_SUMMARY_MAP: schemaSummaryMapFromJson,
   PGVECTOR_TOP_K: z.coerce.number().int().positive().default(DEFAULT_PGVECTOR_TOP_K),
   MAX_SQL_LIMIT: z.coerce.number().int().positive().default(DEFAULT_MAX_SQL_LIMIT),
 });
@@ -103,5 +150,9 @@ export class EnvService {
 
   get schemaEmbeddingBootstrapMode(): 'manual' | 'startup' {
     return this.parsed.SCHEMA_EMBEDDING_BOOTSTRAP_MODE;
+  }
+
+  get schemaSummaryMap(): Record<string, string> {
+    return this.parsed.SCHEMA_SUMMARY_MAP;
   }
 }

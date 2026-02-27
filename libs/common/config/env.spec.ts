@@ -59,6 +59,12 @@ describe('parseEnv', () => {
     expect(parsed.SCHEMA_EMBEDDING_BOOTSTRAP_MODE).toBe('manual');
   });
 
+  it('defaults schema summary map to empty object', () => {
+    const parsed = parseEnv(baseEnv);
+
+    expect(parsed.SCHEMA_SUMMARY_MAP).toEqual({});
+  });
+
   it('fails validation for unsupported schema embedding bootstrap mode', () => {
     expect(() =>
       parseEnv({
@@ -66,5 +72,36 @@ describe('parseEnv', () => {
         SCHEMA_EMBEDDING_BOOTSTRAP_MODE: 'always-on',
       }),
     ).toThrow('SCHEMA_EMBEDDING_BOOTSTRAP_MODE');
+  });
+
+  it('accepts valid schema summary map json and normalizes keys/values', () => {
+    const parsed = parseEnv({
+      ...baseEnv,
+      SCHEMA_SUMMARY_MAP:
+        '{"Spider_Meta":" Spider benchmark metadata. ","ACADEMIC":"Academic publication graph.","blank":"   "}',
+    });
+
+    expect(parsed.SCHEMA_SUMMARY_MAP).toEqual({
+      spider_meta: 'Spider benchmark metadata.',
+      academic: 'Academic publication graph.',
+    });
+  });
+
+  it('fails validation for malformed schema summary json', () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        SCHEMA_SUMMARY_MAP: '{"spider_meta":"desc"',
+      }),
+    ).toThrow('SCHEMA_SUMMARY_MAP');
+  });
+
+  it('fails validation when schema summary json has non-string values', () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        SCHEMA_SUMMARY_MAP: '{"spider_meta":123}',
+      }),
+    ).toThrow('SCHEMA_SUMMARY_MAP');
   });
 });

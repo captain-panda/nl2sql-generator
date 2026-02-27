@@ -11,6 +11,7 @@ import {
   SchemaExclusionConstraint,
   SchemaForeignKey,
   SchemaPrimaryKey,
+  SchemaSummary,
   SchemaUniqueKey,
 } from '@common/types';
 import { getErrorMessage } from '@common/utils';
@@ -34,6 +35,7 @@ interface GenerateSqlInput {
   checkConstraints: SchemaCheckConstraint[];
   exclusionConstraints: SchemaExclusionConstraint[];
   columnRules: SchemaColumnRule[];
+  schemaSummaries: SchemaSummary[];
 }
 
 interface CompactTableConstraintContext {
@@ -92,6 +94,11 @@ export class AgentService {
           }`,
       )
       .join('\n');
+    const schemaSummaryContext = input.schemaSummaries
+      .slice()
+      .sort((a, b) => a.schemaName.localeCompare(b.schemaName))
+      .map((schemaSummary) => `- ${schemaSummary.schemaName}: ${schemaSummary.summary}`)
+      .join('\n');
 
     const compactConstraintContext = JSON.stringify(this.buildCompactConstraintContext(input));
 
@@ -119,6 +126,8 @@ export class AgentService {
       '13) Avoid predicates that contradict CHECK or EXCLUSION constraints.',
       '14) Respect NOT NULL and DEFAULT column rules when choosing filters and null handling.',
       '15) Never compare values to NULL using =, !=, or <>. Use IS NULL / IS NOT NULL.',
+      'Selected schema summaries:',
+      schemaSummaryContext || '- none',
       'Available reporting tables (all tables from selected schemas):',
       tableContext || '- none',
       'Constraint context (machine-readable, scoped to selected tables):',

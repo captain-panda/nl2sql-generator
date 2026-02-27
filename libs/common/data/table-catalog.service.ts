@@ -127,6 +127,7 @@ export class TableCatalogService {
       checkConstraints,
       exclusionConstraints,
       columnRules,
+      schemaSummaries: [],
     };
   }
 
@@ -524,6 +525,7 @@ export class TableCatalogService {
       checkConstraints: [],
       exclusionConstraints: [],
       columnRules: [],
+      schemaSummaries: [],
     };
   }
 }

@@ -5,7 +5,7 @@ import OpenAI from 'openai';
 
 import { EnvService } from '@common/config/env';
 import { FALLBACK_SCHEMA_DESCRIPTION } from '@common/constants';
-import { SchemaContextGraph, SchemaContextTable } from '@common/types';
+import { SchemaContextGraph, SchemaContextTable, SchemaSummary } from '@common/types';
 import { toPgVectorLiteral } from '@common/utils';
 
 import { PostgresService } from './postgres.service';
@@ -115,9 +115,10 @@ export class SchemaContextService implements OnModuleInit {
     const columnRules = allowedGraph.columnRules.filter((columnRule) =>
       selectedTableSet.has(columnRule.tableFqn),
     );
+    const schemaSummaries = this.buildSchemaSummaries(tables);
 
     this.logger.debug(
-      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length}`,
+      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length} schemaSummaryCount=${schemaSummaries.length}`,
     );
 
     return {
@@ -128,6 +129,7 @@ export class SchemaContextService implements OnModuleInit {
       checkConstraints,
       exclusionConstraints,
       columnRules,
+      schemaSummaries,
     };
   }
 
@@ -484,11 +486,13 @@ export class SchemaContextService implements OnModuleInit {
       const sortedTables = [...schemaTables].sort((a, b) =>
         a.tableFqn.localeCompare(b.tableFqn),
       );
-      const description = this.buildSchemaDescription(schemaName, sortedTables);
+      const summary = this.resolveSchemaSummary(schemaName, sortedTables);
+      const description = this.buildSchemaDescription(schemaName, sortedTables, summary);
       const metadataHash = createHash('sha256')
         .update(
           JSON.stringify({
             schemaName,
+            summary,
             tables: sortedTables.map((table) => ({
               tableName: table.tableName,
               columns: table.columns,
@@ -526,13 +530,45 @@ export class SchemaContextService implements OnModuleInit {
   private buildSchemaDescription(
     schemaName: string,
     tables: SchemaContextTable[],
+    summary: string,
   ): string {
     const tableSummaries = tables.slice(0, 40).map((table) => {
       const columnSummary = table.columns.slice(0, 10).join(', ');
       return `${table.tableName}(${columnSummary || 'no columns'})`;
     });
 
-    return `Schema ${schemaName}. Tables: ${tableSummaries.join('; ') || 'none'}.`;
+    return `Schema ${schemaName}. Summary: ${summary}. Tables: ${tableSummaries.join('; ') || 'none'}.`;
+  }
+
+  private buildSchemaSummaries(tables: SchemaContextTable[]): SchemaSummary[] {
+    const grouped = this.groupTablesBySchema(tables);
+    const summaries: SchemaSummary[] = [];
+
+    for (const [schemaName, schemaTables] of grouped.entries()) {
+      const sortedTables = [...schemaTables].sort((a, b) =>
+        a.tableFqn.localeCompare(b.tableFqn),
+      );
+
+      summaries.push({
+        schemaName,
+        summary: this.resolveSchemaSummary(schemaName, sortedTables),
+      });
+    }
+
+    summaries.sort((a, b) => a.schemaName.localeCompare(b.schemaName));
+    return summaries;
+  }
+
+  private resolveSchemaSummary(
+    schemaName: string,
+    tables: SchemaContextTable[],
+  ): string {
+    const configuredSummary = this.envService.schemaSummaryMap[schemaName];
+    if (configuredSummary) {
+      return configuredSummary;
+    }
+
+    return `Schema ${schemaName} contains domain data across ${tables.length} tables.`;
   }
 
   getSchemaNamesFromTables(tables: SchemaContextTable[]): string[] {
@@ -550,6 +586,7 @@ export class SchemaContextService implements OnModuleInit {
       checkConstraints: [],
       exclusionConstraints: [],
       columnRules: [],
+      schemaSummaries: [],
     };
   }
 }

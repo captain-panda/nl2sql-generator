@@ -49,7 +49,7 @@ export class ReportingService {
       const selectedSchemas =
         this.schemaContextService.getSchemaNamesFromTables(availableTables);
       this.logger.debug(
-        `Schema context resolved. durationMs=${Date.now() - schemaContextStartMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} tableCount=${availableTables.length} primaryKeyCount=${schemaContext.primaryKeys.length} foreignKeyCount=${schemaContext.foreignKeys.length} uniqueKeyCount=${schemaContext.uniqueKeys.length} checkConstraintCount=${schemaContext.checkConstraints.length} exclusionConstraintCount=${schemaContext.exclusionConstraints.length} columnRuleCount=${schemaContext.columnRules.length}`,
+        `Schema context resolved. durationMs=${Date.now() - schemaContextStartMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} tableCount=${availableTables.length} primaryKeyCount=${schemaContext.primaryKeys.length} foreignKeyCount=${schemaContext.foreignKeys.length} uniqueKeyCount=${schemaContext.uniqueKeys.length} checkConstraintCount=${schemaContext.checkConstraints.length} exclusionConstraintCount=${schemaContext.exclusionConstraints.length} columnRuleCount=${schemaContext.columnRules.length} schemaSummaryCount=${schemaContext.schemaSummaries.length}`,
       );
 
       const sqlGenerationStartMs = Date.now();
@@ -63,6 +63,7 @@ export class ReportingService {
         checkConstraints: schemaContext.checkConstraints,
         exclusionConstraints: schemaContext.exclusionConstraints,
         columnRules: schemaContext.columnRules,
+        schemaSummaries: schemaContext.schemaSummaries,
       });
       this.logger.debug(
         `SQL generated. durationMs=${Date.now() - sqlGenerationStartMs} sql=${agentOutput.sql}`,

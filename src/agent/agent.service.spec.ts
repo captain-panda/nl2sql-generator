@@ -72,6 +72,12 @@ describe('AgentService', () => {
         expression: '0',
       },
     ],
+    schemaSummaries: [
+      {
+        schemaName: 'spider_meta',
+        summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+      },
+    ],
   };
 
   function createService(overrides?: {
@@ -137,6 +143,10 @@ describe('AgentService', () => {
 
     const payload = completionCreate.mock.calls[0][0];
     const systemPrompt = payload.messages[0].content as string;
+    expect(systemPrompt).toContain('Selected schema summaries:');
+    expect(systemPrompt).toContain(
+      '- spider_meta: Spider benchmark metadata and split-specific NL↔SQL examples.',
+    );
     expect(systemPrompt).toContain('Constraint context (machine-readable, scoped to selected tables):');
     expect(systemPrompt).toContain('"spider_meta.child"');
     expect(systemPrompt).toContain('"primaryKeys"');
