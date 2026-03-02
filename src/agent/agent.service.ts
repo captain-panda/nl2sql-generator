@@ -24,6 +24,13 @@ const agentSqlSchema = z.object({
 });
 
 const MAX_CONSTRAINT_RETRY_ATTEMPTS = 1;
+const DATE_ONLY_COLUMN_TYPES = new Set(['date']);
+const DATE_AND_TIME_COLUMN_TYPES = new Set([
+  'timestamp',
+  'timestamp without time zone',
+  'timestamp with time zone',
+  'timestamptz',
+]);
 
 interface GenerateSqlInput {
   prompt: string;
@@ -99,6 +106,15 @@ export class AgentService {
       .sort((a, b) => a.schemaName.localeCompare(b.schemaName))
       .map((schemaSummary) => `- ${schemaSummary.schemaName}: ${schemaSummary.summary}`)
       .join('\n');
+    const temporalFieldContext = this.getTemporalFieldContext(input.availableTables);
+    const dateOnlyFieldContext = Array.from(temporalFieldContext.dateOnlyFields)
+      .sort((left, right) => left.localeCompare(right))
+      .map((column) => `- ${column}`)
+      .join('\n');
+    const dateAndTimeFieldContext = Array.from(temporalFieldContext.dateAndTimeFields)
+      .sort((left, right) => left.localeCompare(right))
+      .map((column) => `- ${column}`)
+      .join('\n');
 
     const compactConstraintContext = JSON.stringify(this.buildCompactConstraintContext(input));
 
@@ -112,12 +128,20 @@ export class AgentService {
       '4) Always use schema-qualified table names (schema.table).',
       '5) Do not include comments or markdown formatting.',
       '6) SQL must be syntactically valid PostgreSQL and executable.',
+      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
+      'Do not expect the user to mention SQL syntax or database type names in the request.',
       'Intent & correctness rules:',
       '7) Fully satisfy the user\'s intent: include ALL stated conditions (filters, time range, grouping, sorting, limits).',
       '8) Use safe filtering:',
+      '   - Never add date, time, or period filters unless the user explicitly requests them.',
       '   - Use ILIKE for "contains / search / name includes ..."',
       '   - Use = for exact matches',
       '   - Use BETWEEN for inclusive ranges when appropriate',
+      '   - Users may ask temporal questions using business phrases like "as of", "on", "between", "during", "before", "after", month names, quarters, or explicit dates/times. Interpret those requests without requiring technical wording.',
+      '   - When the user specifies a calendar date without a time and the chosen field stores both date and time, treat that request as covering the full business day.',
+      '   - When the schema has both date-only fields and date-and-time fields, prefer the field that best matches the business phrasing.',
+      "   - For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
+      '   - When the user specifies an explicit time, preserve that exact time in the predicate.',
       '9) Use column types from the table context.',
       '10) If numeric comparison/sort/aggregation is needed on text/varchar columns, cast safely.',
       "   - Prefer NULLIF(regexp_replace(column, '[^0-9.-]', '', 'g'), '')::numeric for dirty numeric text values.",
@@ -130,6 +154,10 @@ export class AgentService {
       schemaSummaryContext || '- none',
       'Available reporting tables (all tables from selected schemas):',
       tableContext || '- none',
+      'Date-only fields:',
+      dateOnlyFieldContext || '- none',
+      'Date-and-time fields:',
+      dateAndTimeFieldContext || '- none',
       'Constraint context (machine-readable, scoped to selected tables):',
       compactConstraintContext,
     ].join('\n');
@@ -399,6 +427,34 @@ export class AgentService {
     }
 
     return Object.fromEntries(contextByTable.entries());
+  }
+
+  private getTemporalFieldContext(
+    tables: SchemaContextTable[],
+  ): { dateOnlyFields: Set<string>; dateAndTimeFields: Set<string> } {
+    const dateOnlyFields = new Set<string>();
+    const dateAndTimeFields = new Set<string>();
+
+    for (const table of tables) {
+      for (const [columnName, columnType] of Object.entries(table.columnTypes ?? {})) {
+        const normalizedColumnType = columnType.toLowerCase();
+        const columnFqn = `${table.tableFqn}.${columnName.toLowerCase()}`;
+
+        if (DATE_ONLY_COLUMN_TYPES.has(normalizedColumnType)) {
+          dateOnlyFields.add(columnFqn);
+          continue;
+        }
+
+        if (DATE_AND_TIME_COLUMN_TYPES.has(normalizedColumnType)) {
+          dateAndTimeFields.add(columnFqn);
+        }
+      }
+    }
+
+    return {
+      dateOnlyFields,
+      dateAndTimeFields,
+    };
   }
 
   private async requestAgentOutput(

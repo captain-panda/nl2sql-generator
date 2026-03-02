@@ -194,6 +194,7 @@ describe('TableCatalogService', () => {
         tableName: 'author',
         description: 'Table academic.author with columns: aid:integer, name:text.',
         columns: ['aid', 'name'],
+        columnTypes: { aid: 'integer', name: 'text' },
       },
       {
         tableFqn: 'academic.book',
@@ -202,6 +203,7 @@ describe('TableCatalogService', () => {
         description:
           'Table academic.book with columns: book_id:integer, author_id:integer, price:numeric.',
         columns: ['book_id', 'author_id', 'price'],
+        columnTypes: { book_id: 'integer', author_id: 'integer', price: 'numeric' },
       },
     ]);
 

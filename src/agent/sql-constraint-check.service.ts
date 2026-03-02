@@ -130,9 +130,15 @@ export class SqlConstraintCheckService {
       fromColumn: fromColumn.toLowerCase(),
       toColumn: foreignKey.toColumns[index]?.toLowerCase() ?? '',
     }));
-    const expectedPairKeys = new Set(expectedPairs.map((pair) => this.pairToKey(pair.fromColumn, pair.toColumn)));
-    const fromColumnSet = new Set(foreignKey.fromColumns.map((column) => column.toLowerCase()));
-    const toColumnSet = new Set(foreignKey.toColumns.map((column) => column.toLowerCase()));
+    const expectedPairKeys = new Set(
+      expectedPairs.map((pair) => this.pairToKey(pair.fromColumn, pair.toColumn)),
+    );
+    const fromColumnSet = new Set(
+      foreignKey.fromColumns.map((column) => column.toLowerCase()),
+    );
+    const toColumnSet = new Set(
+      foreignKey.toColumns.map((column) => column.toLowerCase()),
+    );
 
     const matchedPairs = new Set<string>();
     const mismatchedPairs = new Set<string>();
@@ -152,7 +158,11 @@ export class SqlConstraintCheckService {
       }
     }
 
-    if (foreignKey.fromColumns.length > 1 && matchedPairs.size > 0 && matchedPairs.size < expectedPairKeys.size) {
+    if (
+      foreignKey.fromColumns.length > 1 &&
+      matchedPairs.size > 0 &&
+      matchedPairs.size < expectedPairKeys.size
+    ) {
       violations.push({
         code: 'FK_COMPOSITE_PARTIAL_JOIN',
         message: `Constraint ${foreignKey.constraintName} between ${foreignKey.fromTableFqn}(${fromAlias}) and ${foreignKey.toTableFqn}(${toAlias}) is partially joined (${matchedPairs.size}/${expectedPairKeys.size} key pairs).`,
@@ -259,7 +269,8 @@ export class SqlConstraintCheckService {
       return null;
     }
 
-    const rawAlias = typeof node.table === 'string' && node.table ? node.table.toLowerCase() : null;
+    const rawAlias =
+      typeof node.table === 'string' && node.table ? node.table.toLowerCase() : null;
 
     return {
       tableAlias: rawAlias,
@@ -293,7 +304,12 @@ export class SqlConstraintCheckService {
     return node && typeof node === 'object' && node.type === 'null';
   }
 
-  private isBinaryExpression(node: any): node is { type: string; operator: string; left: any; right: any } {
+  private isBinaryExpression(node: any): node is {
+    type: string;
+    operator: string;
+    left: any;
+    right: any;
+  } {
     return (
       Boolean(node) &&
       typeof node === 'object' &&
@@ -325,7 +341,9 @@ export class SqlConstraintCheckService {
     }
   }
 
-  private deduplicateViolations(violations: SqlConstraintViolation[]): SqlConstraintViolation[] {
+  private deduplicateViolations(
+    violations: SqlConstraintViolation[],
+  ): SqlConstraintViolation[] {
     const seen = new Set<string>();
     const deduped: SqlConstraintViolation[] = [];
 

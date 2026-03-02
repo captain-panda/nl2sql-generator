@@ -11,6 +11,10 @@ describe('AgentService', () => {
         tableName: 'child',
         description: 'Child table.',
         columns: ['parent_id', 'parent_seq'],
+        columnTypes: {
+          parent_id: 'integer',
+          parent_seq: 'integer',
+        } as Record<string, string>,
       },
       {
         tableFqn: 'spider_meta.parent',
@@ -18,6 +22,10 @@ describe('AgentService', () => {
         tableName: 'parent',
         description: 'Parent table.',
         columns: ['id', 'seq'],
+        columnTypes: {
+          id: 'integer',
+          seq: 'integer',
+        } as Record<string, string>,
       },
     ],
     primaryKeys: [
@@ -143,10 +151,31 @@ describe('AgentService', () => {
 
     const payload = completionCreate.mock.calls[0][0];
     const systemPrompt = payload.messages[0].content as string;
+    expect(systemPrompt).toContain(
+      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
+    );
+    expect(systemPrompt).toContain(
+      'Do not expect the user to mention SQL syntax or database type names in the request.',
+    );
+    expect(systemPrompt).toContain(
+      'Never add date, time, or period filters unless the user explicitly requests them.',
+    );
+    expect(systemPrompt).toContain(
+      'When the user specifies a calendar date without a time and the chosen field stores both date and time, treat that request as covering the full business day.',
+    );
+    expect(systemPrompt).toContain(
+      "For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
+    );
+    expect(systemPrompt).toContain(
+      'When the user specifies an explicit time, preserve that exact time in the predicate.',
+    );
     expect(systemPrompt).toContain('Selected schema summaries:');
     expect(systemPrompt).toContain(
       '- spider_meta: Spider benchmark metadata and split-specific NL↔SQL examples.',
     );
+    expect(systemPrompt).toContain('Date-only fields:');
+    expect(systemPrompt).toContain('Date-and-time fields:');
+    expect(systemPrompt).toContain('- none');
     expect(systemPrompt).toContain('Constraint context (machine-readable, scoped to selected tables):');
     expect(systemPrompt).toContain('"spider_meta.child"');
     expect(systemPrompt).toContain('"primaryKeys"');
@@ -159,6 +188,38 @@ describe('AgentService', () => {
     expect(systemPrompt).toContain(
       'When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
     );
+  });
+
+  it('lists date-only and date-and-time fields in the system prompt', async () => {
+    const { service, completionCreate, checkSql } = createService();
+
+    await service.generateSql({
+      ...baseInput,
+      prompt: 'As of 9 July 2017 show child rows',
+      availableTables: [
+        {
+          tableFqn: 'spider_meta.child',
+          schemaName: 'spider_meta',
+          tableName: 'child',
+          description: 'Child table.',
+          columns: ['parent_id', 'parent_seq', 'created_at', 'business_date'],
+          columnTypes: {
+            parent_id: 'integer',
+            parent_seq: 'integer',
+            created_at: 'timestamp with time zone',
+            business_date: 'date',
+          } as Record<string, string>,
+        },
+        baseInput.availableTables[1],
+      ],
+    });
+
+    const systemPrompt = completionCreate.mock.calls[0][0].messages[0].content as string;
+    expect(systemPrompt).toContain('Date-only fields:');
+    expect(systemPrompt).toContain('- spider_meta.child.business_date');
+    expect(systemPrompt).toContain('Date-and-time fields:');
+    expect(systemPrompt).toContain('- spider_meta.child.created_at');
+    expect(checkSql).toHaveBeenCalledWith('SELECT 1', baseInput.foreignKeys);
   });
 
   it('retries once with deterministic violation feedback and returns retry SQL when fixed', async () => {

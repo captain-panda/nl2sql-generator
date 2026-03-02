@@ -180,17 +180,20 @@ export class TableCatalogService {
           tableName,
           description: '',
           columns: [],
+          columnTypes: {},
         });
       }
 
       if (row.column_name) {
         const columnName = row.column_name.toLowerCase();
+        const columnType = this.resolveColumnType(row.data_type, row.udt_name);
         tableMap.get(tableFqn)?.columns.push(columnName);
+        tableMap.get(tableFqn)!.columnTypes[columnName] = columnType;
 
         const descriptors = columnDescriptorsByTable.get(tableFqn) ?? [];
         descriptors.push({
           name: columnName,
-          type: this.resolveColumnType(row.data_type, row.udt_name),
+          type: columnType,
           isNotNull: row.is_nullable?.toUpperCase() === 'NO',
           defaultExpression: row.column_default?.trim() ?? null,
         });

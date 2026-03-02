@@ -16,6 +16,7 @@ export interface SchemaContextTable {
   tableName: string;
   description: string;
   columns: string[];
+  columnTypes: Record<string, string>;
 }
 
 export interface SchemaPrimaryKey {

@@ -8,6 +8,7 @@ describe('SchemaContextService', () => {
       tableName: 'train_gold_pairs',
       description: 'Train SQL gold pairs.',
       columns: ['id', 'db_id', 'sql_query'],
+      columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
     },
     {
       tableFqn: 'spider_meta.dev_gold_pairs',
@@ -15,6 +16,7 @@ describe('SchemaContextService', () => {
       tableName: 'dev_gold_pairs',
       description: 'Dev SQL gold pairs.',
       columns: ['id', 'db_id', 'sql_query'],
+      columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
     },
     {
       tableFqn: 'academic.author',
@@ -22,6 +24,7 @@ describe('SchemaContextService', () => {
       tableName: 'author',
       description: 'Author details.',
       columns: ['aid', 'name'],
+      columnTypes: { aid: 'integer', name: 'text' },
     },
     {
       tableFqn: 'world.country',
@@ -29,6 +32,7 @@ describe('SchemaContextService', () => {
       tableName: 'country',
       description: 'Country details.',
       columns: ['code', 'name'],
+      columnTypes: { code: 'text', name: 'text' },
     },
   ];
 

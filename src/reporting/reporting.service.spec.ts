@@ -22,6 +22,7 @@ describe('ReportingService', () => {
             tableName: 'train_gold_pairs',
             description: 'Spider train gold SQL pairs.',
             columns: ['id', 'db_id', 'sql_query'],
+            columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
           },
         ],
         primaryKeys: [
@@ -109,6 +110,7 @@ describe('ReportingService', () => {
           tableName: 'train_gold_pairs',
           description: 'Spider train gold SQL pairs.',
           columns: ['id', 'db_id', 'sql_query'],
+          columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
         },
       ],
       primaryKeys: [
@@ -153,6 +155,7 @@ describe('ReportingService', () => {
             tableName: 'train_gold_pairs',
             description: 'Spider train gold SQL pairs.',
             columns: ['id', 'db_id', 'sql_query'],
+            columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
           },
         ],
         primaryKeys: [],
@@ -225,6 +228,7 @@ describe('ReportingService', () => {
             tableName: 'train_gold_pairs',
             description: 'Spider train gold SQL pairs.',
             columns: ['id', 'db_id', 'sql_query'],
+            columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
           },
         ],
         primaryKeys: [],
