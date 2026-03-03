@@ -11,22 +11,32 @@ npm run build
 npm start
 ```
 
-Optional manual pre-provisioning of schema embeddings:
+Optional full reset and rebuild of schema embeddings:
 
 ```bash
 npm run setup:schemas
 ```
 
-Manual refresh of schema embeddings (default mode):
+`setup:schemas` loads `.env`, uses the same `PG_HOST`, `PG_PORT`, `PG_DATABASE`, and `PG_SSL` as the app, preflights server-side `pgvector` availability, provisions `public.report_schema_embeddings`, deletes all existing rows from that table, and rebuilds embeddings immediately in the same run. If `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD` are set, the command uses them as a privileged maintenance credential while still granting runtime `PG_USER` read access to the embedding table. This command is intentionally destructive for existing embedding rows, and if the rebuild fails after truncation the table may remain empty until rerun.
+
+Validate the current `.env` against the target database before starting:
+
+```bash
+npm run validate:db
+```
+
+Manual refresh of schema embeddings without an explicit truncate step:
 
 ```bash
 npm run refresh:schemas
 ```
 
+`refresh:schemas` also loads `.env` and targets the same database as the app. If `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD` are set, the command uses them for the refresh while forcing `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` for the script run.
+
 Schema summary map minification (for `SCHEMA_SUMMARY_MAP` env):
 
 ```bash
-node -e "const fs=require('fs');const data=JSON.parse(fs.readFileSync('docs/schema-summary-map.json','utf8'));process.stdout.write(JSON.stringify(data));"
+npm run summary-map:minify -- docs/schema-summary-map.json
 ```
 
 ## Dev Debugging
@@ -46,6 +56,44 @@ npm run start:debug
 - To increase verbosity, set:
   - `LOG_PROMPT_TEXT=true` to print prompt text
   - `LOG_RESULT_ROWS=true` to print full output rows
+
+## Switching Databases
+
+- Stop the running process before changing `.env`.
+- Update `.env` to point to the target database and restart with `npm run start`.
+- If code changed since the last build, run `npm run build` before `npm run start`.
+- For the safest first cutover to a different database, keep:
+  - `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual`
+  - `SCHEMA_SUMMARY_MAP={}`
+  - `ALLOWED_REPORT_TABLE_SCHEMAS` as an explicit comma-separated list for the target database
+- Run `npm run validate:db` after updating `.env` and before starting traffic. The validator checks:
+  - PostgreSQL connectivity
+  - visible and allowed schemas
+  - table discovery and SELECT privileges
+  - schema summary-map coverage
+  - embedding-table presence and embedding freshness
+- If the validator reports stale or incomplete embeddings, reset and rebuild them with a sufficiently privileged credential:
+
+```bash
+npm run setup:schemas
+```
+
+- Recommended admin flow for database B:
+  - set runtime `PG_*` to database B
+  - optionally set `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD`
+  - run `npm run setup:schemas`
+  - start the app with `npm run start`
+  - use `npm run refresh:schemas` later for follow-up refreshes when schemas or summaries change
+
+## Schema Summary Maps
+
+- Runtime uses the `SCHEMA_SUMMARY_MAP` env var. The app does not read `docs/schema-summary-map.json` automatically.
+- Treat `docs/schema-summary-map.json` as a maintained source file that must be minified into `SCHEMA_SUMMARY_MAP`.
+- When switching between database A and B, prefer separate files such as:
+  - `docs/schema-summary-map.a.json`
+  - `docs/schema-summary-map.b.json`
+- If the same schema name exists in both databases but means different things, do not reuse the same summary text.
+- The safest immediate cross-database cutover is `SCHEMA_SUMMARY_MAP={}`. After the target database is stable, add target-specific summaries and refresh embeddings.
 
 ## APIs
 
@@ -71,7 +119,7 @@ npm run start:debug
 - No PDF generation or object storage is used.
 - SQL generation is restricted to discovered base tables in the selected schemas.
 - SQL must use schema-qualified table names (for example: `spider_meta.train_gold_pairs`).
-- `ALLOWED_REPORT_TABLE_SCHEMAS=*` includes all non-system schemas in the target DB.
+- `ALLOWED_REPORT_TABLE_SCHEMAS=*` includes all discovered schemas except `pg_catalog` and `information_schema`.
 - Prompt processing selects top 2 relevant schemas from schema embeddings, then includes all tables from those schemas.
 - If schema embedding retrieval fails or is unavailable, runtime falls back to all discovered schemas.
 - If schema embeddings are unavailable, prompt-time embedding generation is skipped and fallback is used directly.
@@ -79,6 +127,9 @@ npm run start:debug
 - Canonical summary map file is `docs/schema-summary-map.json` (pretty-printed for maintenance).
 - When schema summary text changes, run `npm run refresh:schemas` to regenerate summary-enriched schema embeddings.
 - Default `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` avoids startup embedding refresh and token use.
+- `manual` disables startup refresh only; if `public.report_schema_embeddings` already exists in the target database, runtime still reads it and may require a reset/rebuild after a database switch.
+- `EMBEDDING_PG_USER` and `EMBEDDING_PG_PASSWORD` are optional maintenance-only credential overrides for `setup:schemas` and `refresh:schemas`.
+- `setup:schemas` performs a destructive row reset before rebuilding embeddings.
 - Run `npm run refresh:schemas` to update schema embeddings explicitly.
 - Set `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=startup` to restore automatic startup refresh.
 - `rows` are returned as an array of output objects.

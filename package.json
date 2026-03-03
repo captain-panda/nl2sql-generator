@@ -11,7 +11,9 @@
     "start:debug": "nodemon --watch src --watch libs --ext ts,json --exec \"node --inspect=0.0.0.0:9229 -r ts-node/register -r tsconfig-paths/register src/main.ts\"",
     "test:watch": "jest --watch",
     "lint": "echo 'lint not configured'",
-    "setup:schemas": "psql -h ${PG_HOST:-127.0.0.1} -p ${PG_PORT:-5432} -U ${PG_USER:-manishs} -d ${PG_DATABASE:-spider} -v ON_ERROR_STOP=1 -f scripts/create-schema-embeddings.sql",
+    "validate:db": "ts-node -r tsconfig-paths/register scripts/validate-target-db.ts",
+    "summary-map:minify": "ts-node -r tsconfig-paths/register scripts/print-schema-summary-map.ts",
+    "setup:schemas": "ts-node -r tsconfig-paths/register scripts/setup-schema-embeddings.ts",
     "refresh:schemas": "ts-node -r tsconfig-paths/register scripts/refresh-schema-embeddings.ts"
   },
   "keywords": [],
