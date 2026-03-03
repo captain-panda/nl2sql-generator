@@ -185,7 +185,7 @@ export class TableCatalogService {
       }
 
       if (row.column_name) {
-        const columnName = row.column_name.toLowerCase();
+        const columnName = row.column_name;
         const columnType = this.resolveColumnType(row.data_type, row.udt_name);
         tableMap.get(tableFqn)?.columns.push(columnName);
         tableMap.get(tableFqn)!.columnTypes[columnName] = columnType;
@@ -263,11 +263,11 @@ export class TableCatalogService {
           LOWER(con.conname) AS constraint_name,
           LOWER(src_ns.nspname) AS table_schema,
           LOWER(src_cls.relname) AS table_name,
-          LOWER(src_att.attname) AS column_name,
+          src_att.attname AS column_name,
           key_cols.ordinality AS column_position,
           LOWER(dst_ns.nspname) AS ref_table_schema,
           LOWER(dst_cls.relname) AS ref_table_name,
-          LOWER(dst_att.attname) AS ref_column_name,
+          dst_att.attname AS ref_column_name,
           pg_get_constraintdef(con.oid, true) AS constraint_definition
         FROM pg_constraint AS con
         JOIN pg_class AS src_cls
@@ -352,8 +352,8 @@ export class TableCatalogService {
       if (row.constraint_type === 'f') {
         const toTableSchema = row.ref_table_schema?.toLowerCase();
         const toTableName = row.ref_table_name?.toLowerCase();
-        const fromColumnName = row.column_name?.toLowerCase();
-        const toColumnName = row.ref_column_name?.toLowerCase();
+        const fromColumnName = row.column_name;
+        const toColumnName = row.ref_column_name;
 
         if (!toTableSchema || !toTableName || !fromColumnName || !toColumnName) {
           continue;
@@ -487,7 +487,7 @@ export class TableCatalogService {
       return;
     }
 
-    columns.push(columnName.toLowerCase());
+    columns.push(columnName);
   }
 
   private buildTableDescription(
@@ -498,10 +498,16 @@ export class TableCatalogService {
     const trimmedColumns = columns.slice(0, 50);
     const columnsPart = trimmedColumns.length
       ? `columns: ${trimmedColumns
-          .map((column) => `${column.name}:${column.type}`)
+          .map((column) => `${this.formatSqlIdentifier(column.name)}:${column.type}`)
           .join(', ')}`
       : 'columns unavailable';
     return `Table ${schemaName}.${tableName} with ${columnsPart}.`;
+  }
+
+  private formatSqlIdentifier(identifier: string): string {
+    return /^[a-z_][a-z0-9_]*$/.test(identifier)
+      ? identifier
+      : `"${identifier.replace(/"/g, '""')}"`;
   }
 
   private resolveColumnType(dataType: string | null, udtName: string | null): string {

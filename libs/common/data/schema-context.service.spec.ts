@@ -475,6 +475,36 @@ describe('SchemaContextService', () => {
     expect(spiderDefault.metadataHash).not.toEqual(spiderOverride.metadataHash);
   });
 
+  it('updates descriptor text and metadata hash when only a column datatype changes', () => {
+    const { service: baselineService } = createService();
+    const baselineDescriptors = (baselineService as any).buildSchemaDescriptors(tables);
+    const baselineSpider = baselineDescriptors.find(
+      (descriptor: { schemaName: string }) => descriptor.schemaName === 'spider_meta',
+    );
+
+    const tablesWithTypeChange = tables.map((table) =>
+      table.tableFqn === 'spider_meta.train_gold_pairs'
+        ? {
+            ...table,
+            columnTypes: {
+              ...table.columnTypes,
+              sql_query: 'jsonb',
+            },
+          }
+        : table,
+    );
+    const updatedDescriptors = (baselineService as any).buildSchemaDescriptors(
+      tablesWithTypeChange,
+    );
+    const updatedSpider = updatedDescriptors.find(
+      (descriptor: { schemaName: string }) => descriptor.schemaName === 'spider_meta',
+    );
+
+    expect(baselineSpider.description).toContain('sql_query:text');
+    expect(updatedSpider.description).toContain('sql_query:jsonb');
+    expect(baselineSpider.metadataHash).not.toEqual(updatedSpider.metadataHash);
+  });
+
   it('returns tables-only view through getTablesForPrompt wrapper', async () => {
     const { service } = createService();
     const scopedTables = await service.getTablesForPrompt('');

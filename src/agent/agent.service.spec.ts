@@ -222,6 +222,45 @@ describe('AgentService', () => {
     expect(checkSql).toHaveBeenCalledWith('SELECT 1', baseInput.foreignKeys);
   });
 
+  it('quotes mixed-case identifiers in the system prompt context', async () => {
+    const { service, completionCreate } = createService();
+
+    await service.generateSql({
+      ...baseInput,
+      availableTables: [
+        {
+          tableFqn: 'public.customer',
+          schemaName: 'public',
+          tableName: 'customer',
+          description: 'Customer table with columns: id:integer, "partnerId":uuid.',
+          columns: ['id', 'partnerId'],
+          columnTypes: {
+            id: 'integer',
+            partnerId: 'uuid',
+          } as Record<string, string>,
+        },
+      ],
+      primaryKeys: [],
+      foreignKeys: [],
+      uniqueKeys: [],
+      checkConstraints: [],
+      exclusionConstraints: [],
+      columnRules: [],
+      schemaSummaries: [
+        {
+          schemaName: 'public',
+          summary: 'Customer and partner operational data.',
+        },
+      ],
+    });
+
+    const systemPrompt = completionCreate.mock.calls[0][0].messages[0].content as string;
+    expect(systemPrompt).toContain('public.customer (id, "partnerId")');
+    expect(systemPrompt).toContain(
+      'If a column name contains uppercase letters or other special characters, preserve it exactly and wrap it in double quotes.',
+    );
+  });
+
   it('retries once with deterministic violation feedback and returns retry SQL when fixed', async () => {
     const completionCreate = jest
       .fn()

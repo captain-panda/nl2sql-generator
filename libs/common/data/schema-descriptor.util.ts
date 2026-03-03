@@ -28,7 +28,7 @@ export function buildSchemaDescriptors(
           summary,
           tables: sortedTables.map((table) => ({
             tableName: table.tableName,
-            columns: table.columns,
+            columns: buildColumnDescriptors(table),
           })),
         }),
       )
@@ -79,7 +79,7 @@ export function buildSchemaDescription(
   summary: string,
 ): string {
   const tableSummaries = tables.slice(0, 40).map((table) => {
-    const columnSummary = table.columns.slice(0, 10).join(', ');
+    const columnSummary = buildColumnSignatures(table, 10).join(', ');
     return `${table.tableName}(${columnSummary || 'no columns'})`;
   });
 
@@ -115,4 +115,24 @@ function groupTablesBySchema(
   }
 
   return grouped;
+}
+
+function buildColumnDescriptors(table: SchemaContextTable): Array<{ name: string; type: string }> {
+  return table.columns.map((columnName) => ({
+    name: columnName,
+    type: resolveColumnType(table, columnName),
+  }));
+}
+
+function buildColumnSignatures(
+  table: SchemaContextTable,
+  limit: number,
+): string[] {
+  return buildColumnDescriptors(table)
+    .slice(0, limit)
+    .map(({ name, type }) => `${name}:${type}`);
+}
+
+function resolveColumnType(table: SchemaContextTable, columnName: string): string {
+  return table.columnTypes[columnName] ?? 'unknown';
 }

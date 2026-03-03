@@ -3,7 +3,13 @@ import { Parser } from 'node-sql-parser';
 
 import { EnvService } from '@common/config/env';
 import { ERROR_CODES } from '@common/constants';
+import { SchemaContextTable } from '@common/types';
 import { normalizeWhitespace } from '@common/utils';
+
+interface TableReference {
+  alias: string;
+  table: SchemaContextTable;
+}
 
 @Injectable()
 export class SqlGuardService {
@@ -13,7 +19,7 @@ export class SqlGuardService {
 
   constructor(private readonly envService: EnvService) {}
 
-  validateAndNormalize(sql: string, allowlistedTableFqns: string[]): string {
+  validateAndNormalize(sql: string, availableTables: SchemaContextTable[]): string {
     const trimmed = sql.trim().replace(/;+\s*$/, '');
 
     if (!trimmed) {
@@ -35,6 +41,7 @@ export class SqlGuardService {
     }
 
     const cteNames = this.getCteNames(statement);
+    const allowlistedTableFqns = availableTables.map((table) => table.tableFqn);
     const allowed = new Set(allowlistedTableFqns.map((table) => table.toLowerCase()));
 
     const tableList = this.parser.tableList(trimmed, { database: 'postgresql' });
@@ -63,7 +70,13 @@ export class SqlGuardService {
       }
     }
 
-    return this.enforceLimit(trimmed, this.envService.config.MAX_SQL_LIMIT);
+    const availableTableMap = new Map(
+      availableTables.map((table) => [table.tableFqn.toLowerCase(), table]),
+    );
+    this.validateAndNormalizeColumnRefs(statement, availableTableMap, cteNames);
+
+    const normalizedSql = this.parser.sqlify(statement, { database: 'postgresql' });
+    return this.enforceLimit(normalizedSql, this.envService.config.MAX_SQL_LIMIT);
   }
 
   private getCteNames(statement: any): Set<string> {
@@ -113,5 +126,245 @@ export class SqlGuardService {
     }
 
     return normalizeWhitespace(`${sql} LIMIT ${maxLimit}`);
+  }
+
+  private validateAndNormalizeColumnRefs(
+    statement: any,
+    availableTableMap: Map<string, SchemaContextTable>,
+    parentCteNames: Set<string>,
+  ): void {
+    const cteNames = new Set(parentCteNames);
+    const withClause = statement.with;
+    if (withClause && Array.isArray(withClause)) {
+      for (const item of withClause) {
+        const name = this.getCteName(item);
+        if (name) {
+          cteNames.add(name);
+        }
+      }
+    }
+
+    const tableReferences = this.getTableReferences(statement, availableTableMap, cteNames);
+    const selectAliases = this.getSelectAliases(statement);
+
+    this.walkAst(statement, (node) => {
+      if (node?.type === 'select' && node !== statement) {
+        this.validateAndNormalizeColumnRefs(node, availableTableMap, cteNames);
+        return false;
+      }
+
+      if (node?.type !== 'column_ref') {
+        return true;
+      }
+
+      const rawColumnName = this.getColumnName(node);
+      if (!rawColumnName || rawColumnName === '*') {
+        return true;
+      }
+
+      const rawTableName = typeof node.table === 'string' && node.table ? node.table : null;
+      const resolvedColumn = this.resolveColumnReference(
+        rawColumnName,
+        rawTableName,
+        tableReferences,
+        selectAliases,
+      );
+
+      if (!resolvedColumn) {
+        return true;
+      }
+
+      if (!this.isQuotedIdentifier(node.column?.expr)) {
+        node.column.expr = {
+          type: 'double_quote_string',
+          value: resolvedColumn,
+        };
+      } else {
+        node.column.expr.value = resolvedColumn;
+      }
+
+      return true;
+    });
+  }
+
+  private resolveColumnReference(
+    rawColumnName: string,
+    rawTableName: string | null,
+    tableReferences: TableReference[],
+    selectAliases: Set<string>,
+  ): string | null {
+    if (!rawTableName && selectAliases.has(rawColumnName.toLowerCase())) {
+      return null;
+    }
+
+    if (rawTableName) {
+      const tableReference = tableReferences.find(
+        (reference) => reference.alias === rawTableName.toLowerCase(),
+      );
+
+      if (!tableReference) {
+        return null;
+      }
+
+      return this.findMatchingColumnName(
+        tableReference.table,
+        rawColumnName,
+        `${ERROR_CODES.SQL_UNKNOWN_COLUMN}:${tableReference.table.tableFqn}.${rawColumnName}`,
+      );
+    }
+
+    const matchingColumns = tableReferences
+      .map((reference) => ({
+        table: reference.table,
+        columnName: reference.table.columns.find(
+          (columnName) => columnName.toLowerCase() === rawColumnName.toLowerCase(),
+        ),
+      }))
+      .filter(
+        (
+          match,
+        ): match is {
+          table: SchemaContextTable;
+          columnName: string;
+        } => Boolean(match.columnName),
+      );
+
+    if (!matchingColumns.length) {
+      throw new Error(`${ERROR_CODES.SQL_UNKNOWN_COLUMN}:${rawColumnName}`);
+    }
+
+    if (matchingColumns.length > 1) {
+      return null;
+    }
+
+    return matchingColumns[0].columnName;
+  }
+
+  private findMatchingColumnName(
+    table: SchemaContextTable,
+    rawColumnName: string,
+    errorMessage: string,
+  ): string {
+    const matchedColumn = table.columns.find(
+      (columnName) => columnName.toLowerCase() === rawColumnName.toLowerCase(),
+    );
+
+    if (!matchedColumn) {
+      throw new Error(errorMessage);
+    }
+
+    return matchedColumn;
+  }
+
+  private getTableReferences(
+    statement: any,
+    availableTableMap: Map<string, SchemaContextTable>,
+    cteNames: Set<string>,
+  ): TableReference[] {
+    const references: TableReference[] = [];
+    const fromClause = Array.isArray(statement.from) ? statement.from : [];
+
+    for (const entry of fromClause) {
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+
+      const tableName =
+        typeof entry.table === 'string' && entry.table ? entry.table.toLowerCase() : null;
+      const schemaName =
+        typeof entry.db === 'string' && entry.db ? entry.db.toLowerCase() : null;
+      const aliasName =
+        typeof entry.as === 'string' && entry.as
+          ? entry.as.toLowerCase()
+          : tableName;
+
+      if (!tableName || !aliasName) {
+        continue;
+      }
+
+      if (cteNames.has(tableName)) {
+        continue;
+      }
+
+      if (!schemaName) {
+        continue;
+      }
+
+      const table = availableTableMap.get(`${schemaName}.${tableName}`);
+      if (!table) {
+        continue;
+      }
+
+      references.push({ alias: aliasName, table });
+      references.push({ alias: tableName, table });
+    }
+
+    return references;
+  }
+
+  private getSelectAliases(statement: any): Set<string> {
+    const aliases = new Set<string>();
+    const columns = Array.isArray(statement.columns) ? statement.columns : [];
+
+    for (const column of columns) {
+      if (typeof column?.as === 'string' && column.as) {
+        aliases.add(column.as.toLowerCase());
+      }
+    }
+
+    return aliases;
+  }
+
+  private getColumnName(node: any): string | null {
+    const expr = node?.column?.expr;
+    if (!expr || typeof expr !== 'object') {
+      return null;
+    }
+
+    const value = typeof expr.value === 'string' ? expr.value : null;
+    if (value) {
+      return value;
+    }
+
+    return null;
+  }
+
+  private isQuotedIdentifier(expr: any): boolean {
+    return expr?.type === 'double_quote_string';
+  }
+
+  private getCteName(item: any): string | null {
+    const name = item?.name;
+    if (typeof name === 'string') {
+      return name.toLowerCase();
+    }
+
+    if (name && typeof name === 'object' && typeof name.value === 'string') {
+      return name.value.toLowerCase();
+    }
+
+    return null;
+  }
+
+  private walkAst(node: unknown, visitor: (node: any) => boolean): void {
+    if (!node || typeof node !== 'object') {
+      return;
+    }
+
+    const shouldDescend = visitor(node);
+    if (!shouldDescend) {
+      return;
+    }
+
+    for (const value of Object.values(node as Record<string, unknown>)) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          this.walkAst(item, visitor);
+        }
+        continue;
+      }
+
+      this.walkAst(value, visitor);
+    }
   }
 }

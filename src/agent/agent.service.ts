@@ -96,7 +96,9 @@ export class AgentService {
     const tableContext = input.availableTables
       .map(
         (table) =>
-          `- ${table.tableFqn} (${table.columns.join(', ')}): ${
+          `- ${table.tableFqn} (${table.columns
+            .map((columnName) => this.formatSqlIdentifier(columnName))
+            .join(', ')}): ${
             table.description || 'No description provided.'
           }`,
       )
@@ -438,7 +440,7 @@ export class AgentService {
     for (const table of tables) {
       for (const [columnName, columnType] of Object.entries(table.columnTypes ?? {})) {
         const normalizedColumnType = columnType.toLowerCase();
-        const columnFqn = `${table.tableFqn}.${columnName.toLowerCase()}`;
+        const columnFqn = `${table.tableFqn}.${this.formatSqlIdentifier(columnName)}`;
 
         if (DATE_ONLY_COLUMN_TYPES.has(normalizedColumnType)) {
           dateOnlyFields.add(columnFqn);
@@ -487,5 +489,11 @@ export class AgentService {
     return violations
       .map((violation) => `[${violation.code}] ${violation.message}`)
       .join(' | ');
+  }
+
+  private formatSqlIdentifier(identifier: string): string {
+    return /^[a-z_][a-z0-9_]*$/.test(identifier)
+      ? identifier
+      : `"${identifier.replace(/"/g, '""')}"`;
   }
 }

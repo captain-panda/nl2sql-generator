@@ -76,6 +76,64 @@ describe('schema-descriptor.util', () => {
     );
   });
 
+  it('includes column names and datatypes in the embedding description text', () => {
+    const descriptors = buildSchemaDescriptors(tables, {
+      sales: 'Sales orders and customer records.',
+    });
+
+    expect(descriptors[0]?.description).toContain(
+      'customers(id:integer, name:text); orders(id:integer, customer_id:integer, total:numeric)',
+    );
+  });
+
+  it('updates metadata hashes when only a column datatype changes', () => {
+    const withOriginalTypes = buildSchemaDescriptors(tables, {
+      sales: 'Sales orders and customer records.',
+    });
+    const withChangedTypes = buildSchemaDescriptors(
+      tables.map((table) =>
+        table.tableFqn === 'sales.orders'
+          ? {
+              ...table,
+              columnTypes: {
+                ...table.columnTypes,
+                total: 'double precision',
+              },
+            }
+          : table,
+      ),
+      {
+        sales: 'Sales orders and customer records.',
+      },
+    );
+
+    expect(withOriginalTypes[0]?.schemaName).toBe('sales');
+    expect(withChangedTypes[0]?.schemaName).toBe('sales');
+    expect(withOriginalTypes[0]?.metadataHash).not.toBe(
+      withChangedTypes[0]?.metadataHash,
+    );
+    expect(withChangedTypes[0]?.description).toContain('total:double precision');
+  });
+
+  it('falls back to unknown when a column type is missing', () => {
+    const descriptors = buildSchemaDescriptors(
+      tables.map((table) =>
+        table.tableFqn === 'support.tickets'
+          ? {
+              ...table,
+              columnTypes: {
+                id: 'integer',
+              },
+            }
+          : table,
+      ),
+      {},
+    );
+
+    expect(descriptors[1]?.schemaName).toBe('support');
+    expect(descriptors[1]?.description).toContain('tickets(id:integer, subject:unknown)');
+  });
+
   it('returns sorted unique schema names from tables', () => {
     expect(getSchemaNamesFromTables(tables)).toEqual(['sales', 'support']);
   });

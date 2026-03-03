@@ -119,17 +119,20 @@ npm run setup:schemas
 - No PDF generation or object storage is used.
 - SQL generation is restricted to discovered base tables in the selected schemas.
 - SQL must use schema-qualified table names (for example: `spider_meta.train_gold_pairs`).
+- Mixed-case PostgreSQL column names are preserved from metadata and normalized to quoted identifiers in generated SQL when needed.
 - `ALLOWED_REPORT_TABLE_SCHEMAS=*` includes all discovered schemas except `pg_catalog` and `information_schema`.
 - Prompt processing selects top 2 relevant schemas from schema embeddings, then includes all tables from those schemas.
 - If schema embedding retrieval fails or is unavailable, runtime falls back to all discovered schemas.
 - If schema embeddings are unavailable, prompt-time embedding generation is skipped and fallback is used directly.
 - Schema summaries are sourced from `SCHEMA_SUMMARY_MAP` (JSON object text) with deterministic fallback for missing schemas.
+- Schema embeddings are built from schema summary text plus table names, column names, and column data types.
 - Canonical summary map file is `docs/schema-summary-map.json` (pretty-printed for maintenance).
-- When schema summary text changes, run `npm run refresh:schemas` to regenerate summary-enriched schema embeddings.
+- When schema summary text or column datatypes change, run `npm run refresh:schemas` to regenerate summary-enriched schema embeddings.
 - Default `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` avoids startup embedding refresh and token use.
 - `manual` disables startup refresh only; if `public.report_schema_embeddings` already exists in the target database, runtime still reads it and may require a reset/rebuild after a database switch.
 - `EMBEDDING_PG_USER` and `EMBEDDING_PG_PASSWORD` are optional maintenance-only credential overrides for `setup:schemas` and `refresh:schemas`.
 - `setup:schemas` performs a destructive row reset before rebuilding embeddings.
 - Run `npm run refresh:schemas` to update schema embeddings explicitly.
+- After deploying datatype-aware embedding changes, refresh or reset existing embeddings because stored rows will be stale relative to the new descriptor format.
 - Set `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=startup` to restore automatic startup refresh.
 - `rows` are returned as an array of output objects.

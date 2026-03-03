@@ -299,6 +299,59 @@ describe('TableCatalogService', () => {
     ]);
   });
 
+  it('preserves mixed-case column names from metadata for prompt and SQL generation context', async () => {
+    const envService = {
+      allowedReportTableSchemas: ['*'],
+    };
+
+    const query = jest.fn().mockImplementation((sql: string) => {
+      if (sql.includes('FROM information_schema.tables AS t')) {
+        return Promise.resolve({
+          rows: [
+            {
+              table_schema: 'public',
+              table_name: 'customer',
+              column_name: 'id',
+              data_type: 'integer',
+              udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
+            },
+            {
+              table_schema: 'public',
+              table_name: 'customer',
+              column_name: 'partnerId',
+              data_type: 'uuid',
+              udt_name: 'uuid',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+          ],
+        });
+      }
+
+      if (sql.includes("con.contype IN ('p', 'f', 'u', 'c', 'x')")) {
+        return Promise.resolve({ rows: [] });
+      }
+
+      return Promise.resolve({ rows: [] });
+    });
+
+    const service = new TableCatalogService(envService as never, { query } as never);
+    const graph = await service.getAllowedSchemaGraph();
+
+    expect(graph.tables).toEqual([
+      {
+        tableFqn: 'public.customer',
+        schemaName: 'public',
+        tableName: 'customer',
+        description: 'Table public.customer with columns: id:integer, "partnerId":uuid.',
+        columns: ['id', 'partnerId'],
+        columnTypes: { id: 'integer', partnerId: 'uuid' },
+      },
+    ]);
+  });
+
   it('applies schema filter, preserves composite key order, and filters out foreign keys outside discovered tables', async () => {
     const envService = {
       allowedReportTableSchemas: ['spider_meta'],

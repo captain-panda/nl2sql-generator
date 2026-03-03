@@ -138,6 +138,19 @@ describe('ReportingService', () => {
         },
       ],
     });
+    expect(sqlGuardService.validateAndNormalize).toHaveBeenCalledWith(
+      'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+      [
+        {
+          tableFqn: 'spider_meta.train_gold_pairs',
+          schemaName: 'spider_meta',
+          tableName: 'train_gold_pairs',
+          description: 'Spider train gold SQL pairs.',
+          columns: ['id', 'db_id', 'sql_query'],
+          columnTypes: { id: 'integer', db_id: 'text', sql_query: 'text' },
+        },
+      ],
+    );
   });
 
   it('returns bad request for SQL guard errors', async () => {
@@ -211,6 +224,71 @@ describe('ReportingService', () => {
         errorCode: ERROR_CODES.SQL_DISALLOWED_TABLE,
       });
     }
+  });
+
+  it('returns bad request for unknown-column SQL guard errors', async () => {
+    const envService = {
+      shouldLogPromptText: false,
+      shouldLogResultRows: false,
+    };
+
+    const schemaContextService = {
+      getContextForPrompt: jest.fn().mockResolvedValue({
+        tables: [
+          {
+            tableFqn: 'public.customer',
+            schemaName: 'public',
+            tableName: 'customer',
+            description: 'Customer table.',
+            columns: ['id', 'partnerId'],
+            columnTypes: { id: 'integer', partnerId: 'uuid' },
+          },
+        ],
+        primaryKeys: [],
+        foreignKeys: [],
+        uniqueKeys: [],
+        checkConstraints: [],
+        exclusionConstraints: [],
+        columnRules: [],
+        schemaSummaries: [
+          {
+            schemaName: 'public',
+            summary: 'Customer and partner operational data.',
+          },
+        ],
+      }),
+      getSchemaNamesFromTables: jest.fn().mockReturnValue(['public']),
+    };
+
+    const agentService = {
+      generateSql: jest.fn().mockResolvedValue({
+        sql: 'SELECT c.partnerid FROM public.customer c',
+      }),
+    };
+
+    const sqlGuardService = {
+      validateAndNormalize: jest.fn().mockImplementation(() => {
+        throw new Error('SQL_UNKNOWN_COLUMN:public.customer.partnerid');
+      }),
+    };
+
+    const postgresService = {
+      executeReportQuery: jest.fn(),
+    };
+
+    const service = new ReportingService(
+      envService as never,
+      schemaContextService as never,
+      agentService as never,
+      sqlGuardService as never,
+      postgresService as never,
+    );
+
+    await expect(service.execute('How many customers belong to each partner?')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        errorCode: ERROR_CODES.SQL_UNKNOWN_COLUMN,
+      }),
+    });
   });
 
   it('returns internal server error for execution failures', async () => {

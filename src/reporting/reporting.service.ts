@@ -22,6 +22,7 @@ export class ReportingService {
     ERROR_CODES.SQL_MULTI_STATEMENT,
     ERROR_CODES.SQL_DISALLOWED_KEYWORDS,
     ERROR_CODES.SQL_DISALLOWED_TABLE,
+    ERROR_CODES.SQL_UNKNOWN_COLUMN,
     ERROR_CODES.SQL_TABLE_SCHEMA_REQUIRED,
     ERROR_CODES.SQL_EMPTY,
   ];
@@ -70,15 +71,12 @@ export class ReportingService {
       );
 
       const sqlValidationStartMs = Date.now();
-      const allowlistedTableFqns = availableTables.map(
-        (table) => table.tableFqn,
-      );
       const sql = this.sqlGuardService.validateAndNormalize(
         agentOutput.sql,
-        allowlistedTableFqns,
+        availableTables,
       );
       this.logger.debug(
-        `SQL validated. durationMs=${Date.now() - sqlValidationStartMs} allowlistedTableCount=${allowlistedTableFqns.length} normalizedSql=${sql}`,
+        `SQL validated. durationMs=${Date.now() - sqlValidationStartMs} allowlistedTableCount=${availableTables.length} normalizedSql=${sql}`,
       );
 
       const queryExecutionStartMs = Date.now();
