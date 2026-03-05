@@ -147,7 +147,11 @@ describe('AgentService', () => {
       summary: 'Health check query.',
     });
     expect(completionCreate).toHaveBeenCalledTimes(1);
-    expect(checkSql).toHaveBeenCalledWith('SELECT 1', baseInput.foreignKeys);
+    expect(checkSql).toHaveBeenCalledWith(
+      'SELECT 1',
+      baseInput.foreignKeys,
+      baseInput.availableTables,
+    );
 
     const payload = completionCreate.mock.calls[0][0];
     const systemPrompt = payload.messages[0].content as string;
@@ -219,7 +223,11 @@ describe('AgentService', () => {
     expect(systemPrompt).toContain('- spider_meta.child.business_date');
     expect(systemPrompt).toContain('Date-and-time fields:');
     expect(systemPrompt).toContain('- spider_meta.child.created_at');
-    expect(checkSql).toHaveBeenCalledWith('SELECT 1', baseInput.foreignKeys);
+    expect(checkSql).toHaveBeenCalledWith(
+      'SELECT 1',
+      baseInput.foreignKeys,
+      expect.any(Array),
+    );
   });
 
   it('quotes mixed-case identifiers in the system prompt context', async () => {
@@ -315,7 +323,7 @@ describe('AgentService', () => {
     expect(retryUserPrompt).toContain('[FK_COMPOSITE_PARTIAL_JOIN] Composite FK missing one key pair.');
   });
 
-  it('returns second SQL and remains non-blocking when violations persist after retry', async () => {
+  it('throws SQL constraint violation when violations persist after retry', async () => {
     const completionCreate = jest
       .fn()
       .mockResolvedValueOnce({
@@ -360,13 +368,11 @@ describe('AgentService', () => {
 
     const { service } = createService({ completionCreate, checkSql });
 
-    const result = await service.generateSql(baseInput);
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      /^SQL_CONSTRAINT_VIOLATION:/,
+    );
 
     expect(completionCreate).toHaveBeenCalledTimes(2);
     expect(checkSql).toHaveBeenCalledTimes(2);
-    expect(result).toEqual({
-      sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq AND c.parent_seq = p.id',
-      summary: 'Still mismatched.',
-    });
   });
 });

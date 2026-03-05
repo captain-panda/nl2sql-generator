@@ -25,9 +25,17 @@ interface ExistingEmbeddingMetadataRow {
   metadata_hash: string;
 }
 
+interface SchemaEmbeddingResult {
+  vector: number[];
+  description: string;
+}
+
 const SCHEMA_SELECTION_TOP_K = 2;
 const SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS = 60_000;
 const SCHEMA_EMBEDDINGS_TABLE_FQN = 'public.report_schema_embeddings';
+const SCHEMA_EMBEDDING_BATCH_SIZE = 32;
+const MIN_SCHEMA_EMBEDDING_DESCRIPTION_LENGTH = 512;
+const SCHEMA_EMBEDDING_TRUNCATION_FACTOR = 0.75;
 
 @Injectable()
 export class SchemaContextService implements OnModuleInit {
@@ -237,19 +245,20 @@ export class SchemaContextService implements OnModuleInit {
       return;
     }
 
-    const batchSize = 32;
-    for (let index = 0; index < pendingSchemas.length; index += batchSize) {
-      const batch = pendingSchemas.slice(index, index + batchSize);
-      const embeddingResponse = await this.openai.embeddings.create({
-        model: this.envService.config.OPENAI_EMBEDDING_MODEL,
-        input: batch.map((schema) => schema.description),
-      });
+    for (
+      let index = 0;
+      index < pendingSchemas.length;
+      index += SCHEMA_EMBEDDING_BATCH_SIZE
+    ) {
+      const batch = pendingSchemas.slice(index, index + SCHEMA_EMBEDDING_BATCH_SIZE);
+      const embeddingResults = await this.embedSchemaDescriptorBatch(batch);
 
       for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
         const schema = batch[batchIndex];
-        const vector = embeddingResponse.data[batchIndex]?.embedding;
+        const embeddingResult = embeddingResults[batchIndex];
+        const vector = embeddingResult?.vector;
 
-        if (!vector?.length) {
+        if (!vector?.length || !embeddingResult) {
           throw new Error(`No embedding generated for schema: ${schema.schemaName}`);
         }
 
@@ -274,7 +283,7 @@ export class SchemaContextService implements OnModuleInit {
           `,
           [
             schema.schemaName,
-            schema.description,
+            embeddingResult.description,
             schema.metadataHash,
             vectorLiteral,
           ],
@@ -297,6 +306,106 @@ export class SchemaContextService implements OnModuleInit {
       value: true,
       expiresAtMs: Date.now() + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
     };
+  }
+
+  private async embedSchemaDescriptorBatch(
+    schemas: SchemaDescriptor[],
+  ): Promise<SchemaEmbeddingResult[]> {
+    if (!schemas.length) {
+      return [];
+    }
+
+    try {
+      const embeddingResponse = await this.openai.embeddings.create({
+        model: this.envService.config.OPENAI_EMBEDDING_MODEL,
+        input: schemas.map((schema) => schema.description),
+      });
+
+      return schemas.map((schema, index) => {
+        const vector = embeddingResponse.data[index]?.embedding;
+        if (!vector?.length) {
+          throw new Error(`No embedding generated for schema: ${schema.schemaName}`);
+        }
+
+        return {
+          vector,
+          description: schema.description,
+        };
+      });
+    } catch (error) {
+      if (!this.isEmbeddingContextLengthError(error)) {
+        throw error;
+      }
+
+      if (schemas.length === 1) {
+        return [await this.embedSingleSchemaDescriptorWithTruncation(schemas[0])];
+      }
+
+      const midpoint = Math.ceil(schemas.length / 2);
+      const leftEmbeddings = await this.embedSchemaDescriptorBatch(
+        schemas.slice(0, midpoint),
+      );
+      const rightEmbeddings = await this.embedSchemaDescriptorBatch(
+        schemas.slice(midpoint),
+      );
+      return [...leftEmbeddings, ...rightEmbeddings];
+    }
+  }
+
+  private async embedSingleSchemaDescriptorWithTruncation(
+    schema: SchemaDescriptor,
+  ): Promise<SchemaEmbeddingResult> {
+    const sourceDescription = schema.description;
+    let candidateLength = sourceDescription.length;
+
+    while (candidateLength >= MIN_SCHEMA_EMBEDDING_DESCRIPTION_LENGTH) {
+      const candidateDescription = sourceDescription.slice(0, candidateLength);
+
+      try {
+        const embeddingResponse = await this.openai.embeddings.create({
+          model: this.envService.config.OPENAI_EMBEDDING_MODEL,
+          input: candidateDescription,
+        });
+
+        const vector = embeddingResponse.data[0]?.embedding;
+        if (!vector?.length) {
+          throw new Error(`No embedding generated for schema: ${schema.schemaName}`);
+        }
+
+        if (candidateLength !== sourceDescription.length) {
+          this.logger.warn(
+            `Truncated schema descriptor for embedding. schema=${schema.schemaName} originalLength=${sourceDescription.length} embeddedLength=${candidateLength}`,
+          );
+        }
+
+        return {
+          vector,
+          description: candidateDescription,
+        };
+      } catch (error) {
+        if (!this.isEmbeddingContextLengthError(error)) {
+          throw error;
+        }
+
+        const nextLength = Math.max(
+          MIN_SCHEMA_EMBEDDING_DESCRIPTION_LENGTH,
+          Math.floor(candidateLength * SCHEMA_EMBEDDING_TRUNCATION_FACTOR),
+        );
+
+        if (nextLength >= candidateLength) {
+          break;
+        }
+
+        this.logger.warn(
+          `Schema descriptor exceeded embedding context length. schema=${schema.schemaName} attemptedLength=${candidateLength} nextLength=${nextLength}`,
+        );
+        candidateLength = nextLength;
+      }
+    }
+
+    throw new Error(
+      `Schema descriptor too large for embedding after truncation: ${schema.schemaName}`,
+    );
   }
 
   private async ensureEmbeddingTable(): Promise<void> {
@@ -474,6 +583,23 @@ export class SchemaContextService implements OnModuleInit {
 
     const maybePgError = error as { code?: string };
     return maybePgError.code === '42P01';
+  }
+
+  private isEmbeddingContextLengthError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') {
+      return false;
+    }
+
+    const maybeApiError = error as { status?: number; message?: string };
+    if (maybeApiError.status !== 400) {
+      return false;
+    }
+
+    const message = maybeApiError.message?.toLowerCase() ?? '';
+    return (
+      message.includes('maximum context length') ||
+      (message.includes('requested') && message.includes('tokens'))
+    );
   }
 
   private buildSchemaDescriptors(tables: SchemaContextTable[]): SchemaDescriptor[] {

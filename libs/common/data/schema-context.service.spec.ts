@@ -557,4 +557,101 @@ describe('SchemaContextService', () => {
 
     expect(bootstrapSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('splits oversized embedding batches into smaller calls', async () => {
+    const contextLimitError = {
+      status: 400,
+      message:
+        "This model's maximum context length is 8192 tokens, however you requested 15547 tokens.",
+    };
+    const embeddingCreate = jest
+      .fn()
+      .mockImplementation(({ input }: { input: string | string[] }) => {
+        if (Array.isArray(input) && input.length > 1) {
+          return Promise.reject(contextLimitError);
+        }
+
+        const resultCount = Array.isArray(input) ? input.length : 1;
+        return Promise.resolve({
+          data: Array.from({ length: resultCount }, () => ({
+            embedding: [0.1, 0.2, 0.3],
+          })),
+        });
+      });
+    const { service, postgresQuery } = createService({
+      embeddingCreate: embeddingCreate as never,
+    });
+    (service as any).bootstrapPromise = null;
+
+    await service.refreshSchemaEmbeddings();
+
+    const inputSizes = embeddingCreate.mock.calls.map((call) => {
+      const request = call[0] as { input: string | string[] };
+      return Array.isArray(request.input) ? request.input.length : 1;
+    });
+    const insertCount = postgresQuery.mock.calls.filter(([sql]) =>
+      (sql as string).includes('INSERT INTO public.report_schema_embeddings'),
+    ).length;
+
+    expect(inputSizes[0]).toBe(3);
+    expect(inputSizes).toEqual([3, 2, 1, 1, 1]);
+    expect(insertCount).toBe(3);
+  });
+
+  it('truncates an oversized single schema descriptor to fit embedding context limits', async () => {
+    const contextLimitError = {
+      status: 400,
+      message:
+        "This model's maximum context length is 8192 tokens, however you requested 15547 tokens.",
+    };
+    const embeddingCreate = jest
+      .fn()
+      .mockImplementation(({ input }: { input: string | string[] }) => {
+        const texts = Array.isArray(input) ? input : [input];
+        const longestTextLength = texts.reduce((maxLength, text) => {
+          if (typeof text !== 'string') {
+            return maxLength;
+          }
+
+          return Math.max(maxLength, text.length);
+        }, 0);
+
+        if (longestTextLength > 1_500) {
+          return Promise.reject(contextLimitError);
+        }
+
+        return Promise.resolve({
+          data: [{ embedding: [0.1, 0.2, 0.3] }],
+        });
+      });
+    const { service } = createService({
+      embeddingCreate: embeddingCreate as never,
+    });
+
+    const [embeddingResult] = await (service as any).embedSchemaDescriptorBatch([
+      {
+        schemaName: 'oversized_schema',
+        description: 'a'.repeat(8_000),
+        metadataHash: 'hash',
+      },
+    ]);
+
+    const attemptedLengths = embeddingCreate.mock.calls.map((call) => {
+      const request = call[0] as { input: string | string[] };
+      const texts = Array.isArray(request.input) ? request.input : [request.input];
+      return texts.reduce((maxLength, text) => {
+        if (typeof text !== 'string') {
+          return maxLength;
+        }
+
+        return Math.max(maxLength, text.length);
+      }, 0);
+    });
+
+    expect(embeddingResult.vector).toEqual([0.1, 0.2, 0.3]);
+    expect(embeddingResult.description.length).toBeLessThanOrEqual(1_500);
+    expect(attemptedLengths[0]).toBe(8_000);
+    expect(attemptedLengths.some((length) => length <= 1_500)).toBe(true);
+    expect(embeddingCreate.mock.calls.length).toBeGreaterThan(2);
+  });
 });

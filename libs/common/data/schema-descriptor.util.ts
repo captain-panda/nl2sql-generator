@@ -29,6 +29,9 @@ export function buildSchemaDescriptors(
           tables: sortedTables.map((table) => ({
             tableName: table.tableName,
             columns: buildColumnDescriptors(table),
+            categoricalValueHints: normalizeCategoricalValueHints(
+              table.categoricalValueHints ?? {},
+            ),
           })),
         }),
       )
@@ -80,6 +83,11 @@ export function buildSchemaDescription(
 ): string {
   const tableSummaries = tables.slice(0, 40).map((table) => {
     const columnSummary = buildColumnSignatures(table, 10).join(', ');
+    const categoricalHintSummary = buildCategoricalHintSignatures(table, 3, 10).join(', ');
+    if (categoricalHintSummary) {
+      return `${table.tableName}(${columnSummary || 'no columns'}; categorical=${categoricalHintSummary})`;
+    }
+
     return `${table.tableName}(${columnSummary || 'no columns'})`;
   });
 
@@ -135,4 +143,39 @@ function buildColumnSignatures(
 
 function resolveColumnType(table: SchemaContextTable, columnName: string): string {
   return table.columnTypes[columnName] ?? 'unknown';
+}
+
+function buildCategoricalHintSignatures(
+  table: SchemaContextTable,
+  columnLimit: number,
+  valueLimit: number,
+): string[] {
+  const entries = Object.entries(table.categoricalValueHints ?? {})
+    .sort((left, right) => left[0].localeCompare(right[0]))
+    .slice(0, columnLimit);
+
+  return entries.map(([columnName, values]) => {
+    const renderedValues = values.slice(0, valueLimit).join('|');
+    return `${columnName}:[${renderedValues}]`;
+  });
+}
+
+function normalizeCategoricalValueHints(
+  hints: Record<string, string[]>,
+): Record<string, string[]> {
+  const entries = Object.entries(hints)
+    .map(([columnName, values]) => {
+      const normalizedValues = Array.from(
+        new Set(
+          values
+            .map((value) => value.trim())
+            .filter((value) => value.length > 0),
+        ),
+      );
+      return [columnName, normalizedValues] as const;
+    })
+    .filter(([, values]) => values.length > 0)
+    .sort((left, right) => left[0].localeCompare(right[0]));
+
+  return Object.fromEntries(entries);
 }

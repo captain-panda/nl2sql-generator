@@ -17,6 +17,7 @@ export interface SchemaContextTable {
   description: string;
   columns: string[];
   columnTypes: Record<string, string>;
+  categoricalValueHints?: Record<string, string[]>;
 }
 
 export interface SchemaPrimaryKey {

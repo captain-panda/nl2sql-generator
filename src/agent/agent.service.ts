@@ -3,6 +3,7 @@ import OpenAI from 'openai';
 import { z } from 'zod';
 
 import { EnvService } from '@common/config/env';
+import { ERROR_CODES } from '@common/constants';
 import {
   AgentSqlOutput,
   SchemaCheckConstraint,
@@ -152,6 +153,9 @@ export class AgentService {
       '13) Avoid predicates that contradict CHECK or EXCLUSION constraints.',
       '14) Respect NOT NULL and DEFAULT column rules when choosing filters and null handling.',
       '15) Never compare values to NULL using =, !=, or <>. Use IS NULL / IS NOT NULL.',
+      '16) Never join mismatched ID types. When both tables contain the same business-key column name, prefer that business key (using explicit casts when needed) instead of generic table.id joins.',
+      "17) For natural-language categorical terms (such as status/state/type), use categorical value hints from table context. If exact match is unavailable, use contains matching with ILIKE. For requests mentioning 'pending', default to statuses containing 'PENDING' when available.",
+      'If a column name contains uppercase letters or other special characters, preserve it exactly and wrap it in double quotes.',
       'Selected schema summaries:',
       schemaSummaryContext || '- none',
       'Available reporting tables (all tables from selected schemas):',
@@ -175,6 +179,7 @@ export class AgentService {
       const initialViolations = this.sqlConstraintCheckService.checkSql(
         initialOutput.sql,
         input.foreignKeys,
+        input.availableTables,
       );
 
       if (!initialViolations.length) {
@@ -207,6 +212,7 @@ export class AgentService {
         retryViolations = this.sqlConstraintCheckService.checkSql(
           retryOutput.sql,
           input.foreignKeys,
+          input.availableTables,
         );
 
         if (!retryViolations.length) {
@@ -221,16 +227,20 @@ export class AgentService {
       this.logger.warn(
         `Deterministic constraint checks still failing after retry. retryTriggered=true retryResolved=false constraintViolationCodes=${retryViolationCodes.join(',')} violations=${this.renderViolationMessages(retryViolations)}`,
       );
-      this.logger.debug(
-        `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=true retryResolved=false sqlLength=${retryOutput.sql.length}`,
+      throw new Error(
+        `${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:${JSON.stringify(retryViolations)}`,
       );
-      return retryOutput;
     } catch (error) {
+      const message = getErrorMessage(error);
+      if (message.startsWith(`${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:`)) {
+        throw error;
+      }
+
       this.logger.error(
-        `SQL generation failed. durationMs=${Date.now() - startMs} reason=${getErrorMessage(error)}`,
+        `SQL generation failed. durationMs=${Date.now() - startMs} reason=${message}`,
         error instanceof Error ? error.stack : undefined,
       );
-      throw new Error(`Failed to generate SQL: ${getErrorMessage(error)}`);
+      throw new Error(`Failed to generate SQL: ${message}`);
     }
   }
 

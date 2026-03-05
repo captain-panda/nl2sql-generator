@@ -52,6 +52,29 @@ interface ConstraintLoadResult {
   exclusionConstraints: SchemaExclusionConstraint[];
 }
 
+interface EnumColumnValueRow {
+  table_schema: string;
+  table_name: string;
+  column_name: string;
+  enum_label: string;
+}
+
+interface DistinctColumnValueRow {
+  value: string | null;
+}
+
+const CATEGORICAL_VALUE_HINT_LIMIT = 30;
+const CATEGORICAL_VALUE_HINT_QUERY_LIMIT = CATEGORICAL_VALUE_HINT_LIMIT + 1;
+const CATEGORICAL_TEXT_COLUMN_NAME_REGEX = /(status|state|type)/i;
+const TEXT_LIKE_COLUMN_TYPES = new Set([
+  'text',
+  'character varying',
+  'character',
+  'varchar',
+  'bpchar',
+  'citext',
+]);
+
 @Injectable()
 export class TableCatalogService {
   private readonly logger = new Logger(TableCatalogService.name);
@@ -166,6 +189,7 @@ export class TableCatalogService {
 
     const tableMap = new Map<string, SchemaContextTable>();
     const columnDescriptorsByTable = new Map<string, ColumnDescriptor[]>();
+    const userDefinedColumnSet = new Set<string>();
 
     for (const row of result.rows) {
       const schemaName = row.table_schema.toLowerCase();
@@ -189,6 +213,9 @@ export class TableCatalogService {
         const columnType = this.resolveColumnType(row.data_type, row.udt_name);
         tableMap.get(tableFqn)?.columns.push(columnName);
         tableMap.get(tableFqn)!.columnTypes[columnName] = columnType;
+        if (row.data_type?.toLowerCase().trim() === 'user-defined') {
+          userDefinedColumnSet.add(`${tableFqn}.${columnName.toLowerCase()}`);
+        }
 
         const descriptors = columnDescriptorsByTable.get(tableFqn) ?? [];
         descriptors.push({
@@ -201,14 +228,27 @@ export class TableCatalogService {
       }
     }
 
-    const tables = Array.from(tableMap.values()).map((table) => ({
-      ...table,
-      description: this.buildTableDescription(
-        table.schemaName,
-        table.tableName,
-        columnDescriptorsByTable.get(table.tableFqn) ?? [],
-      ),
-    }));
+    const discoveredTables = Array.from(tableMap.values());
+    const categoricalValueHintsByTable = await this.loadCategoricalValueHints(
+      discoveredTables,
+      includeAllSchemas,
+      configuredSchemas,
+      userDefinedColumnSet,
+    );
+
+    const tables = Array.from(tableMap.values()).map((table) => {
+      const categoricalValueHints = categoricalValueHintsByTable.get(table.tableFqn);
+      return {
+        ...table,
+        ...(categoricalValueHints ? { categoricalValueHints } : {}),
+        description: this.buildTableDescription(
+          table.schemaName,
+          table.tableName,
+          columnDescriptorsByTable.get(table.tableFqn) ?? [],
+          categoricalValueHints,
+        ),
+      };
+    });
 
     tables.sort((a, b) => a.tableFqn.localeCompare(b.tableFqn));
 
@@ -470,6 +510,177 @@ export class TableCatalogService {
     };
   }
 
+  private async loadCategoricalValueHints(
+    tables: SchemaContextTable[],
+    includeAllSchemas: boolean,
+    configuredSchemas: string[],
+    userDefinedColumnSet: Set<string>,
+  ): Promise<Map<string, Record<string, string[]>>> {
+    if (!tables.length) {
+      return new Map();
+    }
+
+    const allowedTableSet = new Set(tables.map((table) => table.tableFqn));
+    const hintsByTable = new Map<string, Map<string, string[]>>();
+
+    if (userDefinedColumnSet.size) {
+      const enumRows = await this.loadEnumCategoricalValueHints(
+        includeAllSchemas,
+        configuredSchemas,
+      );
+      for (const row of enumRows) {
+        const tableFqn = `${row.table_schema.toLowerCase()}.${row.table_name.toLowerCase()}`;
+        const columnName = row.column_name;
+        if (!allowedTableSet.has(tableFqn)) {
+          continue;
+        }
+
+        const normalizedKey = `${tableFqn}.${columnName.toLowerCase()}`;
+        if (!userDefinedColumnSet.has(normalizedKey)) {
+          continue;
+        }
+
+        this.addCategoricalHint(hintsByTable, tableFqn, columnName, [row.enum_label]);
+      }
+    }
+
+    const sortedTables = [...tables].sort((a, b) => a.tableFqn.localeCompare(b.tableFqn));
+    for (const table of sortedTables) {
+      for (const columnName of table.columns) {
+        if (!CATEGORICAL_TEXT_COLUMN_NAME_REGEX.test(columnName)) {
+          continue;
+        }
+
+        if (!this.isTextLikeColumnType(table.columnTypes[columnName])) {
+          continue;
+        }
+
+        const existingHints = hintsByTable.get(table.tableFqn)?.get(columnName);
+        if (existingHints?.length) {
+          continue;
+        }
+
+        try {
+          const values = await this.loadDistinctColumnValues(
+            table.schemaName,
+            table.tableName,
+            columnName,
+          );
+          if (values.length === 0 || values.length > CATEGORICAL_VALUE_HINT_LIMIT) {
+            continue;
+          }
+
+          this.addCategoricalHint(hintsByTable, table.tableFqn, columnName, values);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(
+            `Skipping categorical profiling for ${table.tableFqn}.${columnName}. reason=${message}`,
+          );
+        }
+      }
+    }
+
+    const normalizedHintsByTable = new Map<string, Record<string, string[]>>();
+    for (const [tableFqn, columnHintMap] of hintsByTable.entries()) {
+      const normalizedEntries = Array.from(columnHintMap.entries())
+        .map(([columnName, values]) => {
+          const normalizedValues = Array.from(
+            new Set(
+              values
+                .map((value) => value.trim())
+                .filter((value) => value.length > 0),
+            ),
+          ).slice(0, CATEGORICAL_VALUE_HINT_LIMIT);
+
+          return [columnName, normalizedValues] as const;
+        })
+        .filter(([, values]) => values.length > 0)
+        .sort((left, right) => left[0].localeCompare(right[0]));
+
+      if (!normalizedEntries.length) {
+        continue;
+      }
+
+      normalizedHintsByTable.set(tableFqn, Object.fromEntries(normalizedEntries));
+    }
+
+    return normalizedHintsByTable;
+  }
+
+  private async loadEnumCategoricalValueHints(
+    includeAllSchemas: boolean,
+    configuredSchemas: string[],
+  ): Promise<EnumColumnValueRow[]> {
+    const result = await this.postgresService.query<EnumColumnValueRow>(
+      `
+        SELECT
+          LOWER(ns.nspname) AS table_schema,
+          LOWER(cls.relname) AS table_name,
+          att.attname AS column_name,
+          enum.enumlabel AS enum_label
+        FROM pg_attribute AS att
+        JOIN pg_class AS cls
+          ON cls.oid = att.attrelid
+        JOIN pg_namespace AS ns
+          ON ns.oid = cls.relnamespace
+        JOIN pg_type AS typ
+          ON typ.oid = att.atttypid
+        JOIN pg_enum AS enum
+          ON enum.enumtypid = typ.oid
+        WHERE att.attnum > 0
+          AND NOT att.attisdropped
+          AND cls.relkind IN ('r', 'p')
+          AND ns.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND ($1::boolean OR ns.nspname = ANY($2::text[]))
+        ORDER BY table_schema, table_name, column_name, enum.enumsortorder
+      `,
+      [includeAllSchemas, configuredSchemas],
+    );
+
+    return result.rows;
+  }
+
+  private async loadDistinctColumnValues(
+    schemaName: string,
+    tableName: string,
+    columnName: string,
+  ): Promise<string[]> {
+    const columnIdentifier = this.formatSqlIdentifier(columnName);
+    const query = `
+      SELECT DISTINCT CAST(${columnIdentifier} AS text) AS value
+      FROM ${this.formatSqlIdentifier(schemaName)}.${this.formatSqlIdentifier(tableName)}
+      WHERE ${columnIdentifier} IS NOT NULL
+      ORDER BY 1
+      LIMIT ${CATEGORICAL_VALUE_HINT_QUERY_LIMIT}
+    `;
+
+    const result = await this.postgresService.query<DistinctColumnValueRow>(query);
+    return result.rows
+      .map((row) => row.value ?? '')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0);
+  }
+
+  private addCategoricalHint(
+    hintsByTable: Map<string, Map<string, string[]>>,
+    tableFqn: string,
+    columnName: string,
+    values: string[],
+  ): void {
+    if (!values.length) {
+      return;
+    }
+
+    let tableHints = hintsByTable.get(tableFqn);
+    if (!tableHints) {
+      tableHints = new Map<string, string[]>();
+      hintsByTable.set(tableFqn, tableHints);
+    }
+
+    const existingValues = tableHints.get(columnName) ?? [];
+    tableHints.set(columnName, [...existingValues, ...values]);
+  }
+
   private compareByTableAndConstraint(
     left: { tableFqn: string; constraintName: string },
     right: { tableFqn: string; constraintName: string },
@@ -494,6 +705,7 @@ export class TableCatalogService {
     schemaName: string,
     tableName: string,
     columns: ColumnDescriptor[],
+    categoricalValueHints?: Record<string, string[]>,
   ): string {
     const trimmedColumns = columns.slice(0, 50);
     const columnsPart = trimmedColumns.length
@@ -501,7 +713,19 @@ export class TableCatalogService {
           .map((column) => `${this.formatSqlIdentifier(column.name)}:${column.type}`)
           .join(', ')}`
       : 'columns unavailable';
-    return `Table ${schemaName}.${tableName} with ${columnsPart}.`;
+    const categoricalHintEntries = Object.entries(categoricalValueHints ?? {})
+      .filter(([, values]) => values.length > 0)
+      .sort((left, right) => left[0].localeCompare(right[0]));
+    const categoricalHintsPart = categoricalHintEntries.length
+      ? ` Categorical value hints: ${categoricalHintEntries
+          .map(
+            ([columnName, values]) =>
+              `${this.formatSqlIdentifier(columnName)}=[${values.join(' | ')}]`,
+          )
+          .join(', ')}.`
+      : '';
+
+    return `Table ${schemaName}.${tableName} with ${columnsPart}.${categoricalHintsPart}`;
   }
 
   private formatSqlIdentifier(identifier: string): string {
@@ -523,6 +747,19 @@ export class TableCatalogService {
     }
 
     return normalizedDataType;
+  }
+
+  private isTextLikeColumnType(columnType: string | undefined): boolean {
+    if (!columnType) {
+      return false;
+    }
+
+    const normalized = columnType.toLowerCase().trim();
+    return (
+      TEXT_LIKE_COLUMN_TYPES.has(normalized) ||
+      normalized.startsWith('character varying') ||
+      normalized.startsWith('varchar')
+    );
   }
 
   private buildEmptyGraph(): SchemaContextGraph {

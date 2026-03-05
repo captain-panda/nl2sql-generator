@@ -134,6 +134,63 @@ describe('schema-descriptor.util', () => {
     expect(descriptors[1]?.description).toContain('tickets(id:integer, subject:unknown)');
   });
 
+  it('includes categorical value hints in the embedding description text', () => {
+    const descriptors = buildSchemaDescriptors(
+      tables.map((table) =>
+        table.tableFqn === 'sales.orders'
+          ? {
+              ...table,
+              categoricalValueHints: {
+                status: ['PRESENTATION_PENDING', 'COLLECTION_FAILED'],
+              },
+            }
+          : table,
+      ),
+      {
+        sales: 'Sales orders and customer records.',
+      },
+    );
+
+    expect(descriptors[0]?.description).toContain(
+      'orders(id:integer, customer_id:integer, total:numeric; categorical=status:[PRESENTATION_PENDING|COLLECTION_FAILED])',
+    );
+  });
+
+  it('updates metadata hashes when categorical value hints change', () => {
+    const withOriginalHints = buildSchemaDescriptors(
+      tables.map((table) =>
+        table.tableFqn === 'sales.orders'
+          ? {
+              ...table,
+              categoricalValueHints: {
+                status: ['PRESENTATION_PENDING'],
+              },
+            }
+          : table,
+      ),
+      {
+        sales: 'Sales orders and customer records.',
+      },
+    );
+    const withUpdatedHints = buildSchemaDescriptors(
+      tables.map((table) =>
+        table.tableFqn === 'sales.orders'
+          ? {
+              ...table,
+              categoricalValueHints: {
+                status: ['COLLECTION_FAILED'],
+              },
+            }
+          : table,
+      ),
+      {
+        sales: 'Sales orders and customer records.',
+      },
+    );
+
+    expect(withOriginalHints[0]?.metadataHash).not.toBe(withUpdatedHints[0]?.metadataHash);
+  });
+
   it('returns sorted unique schema names from tables', () => {
     expect(getSchemaNamesFromTables(tables)).toEqual(['sales', 'support']);
   });

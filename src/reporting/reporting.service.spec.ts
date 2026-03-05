@@ -291,6 +291,79 @@ describe('ReportingService', () => {
     });
   });
 
+  it('returns bad request for SQL constraint violations raised during generation', async () => {
+    const envService = {
+      shouldLogPromptText: false,
+      shouldLogResultRows: false,
+    };
+
+    const schemaContextService = {
+      getContextForPrompt: jest.fn().mockResolvedValue({
+        tables: [
+          {
+            tableFqn: 'public.loan_application_mandate',
+            schemaName: 'public',
+            tableName: 'loan_application_mandate',
+            description: 'Loan application mandate table.',
+            columns: ['loanApplicationId'],
+            columnTypes: { loanApplicationId: 'integer' },
+          },
+          {
+            tableFqn: 'public.loan_application',
+            schemaName: 'public',
+            tableName: 'loan_application',
+            description: 'Loan application table.',
+            columns: ['id', 'loanApplicationId'],
+            columnTypes: { id: 'uuid', loanApplicationId: 'text' },
+          },
+        ],
+        primaryKeys: [],
+        foreignKeys: [],
+        uniqueKeys: [],
+        checkConstraints: [],
+        exclusionConstraints: [],
+        columnRules: [],
+        schemaSummaries: [
+          {
+            schemaName: 'public',
+            summary: 'Lending schema.',
+          },
+        ],
+      }),
+      getSchemaNamesFromTables: jest.fn().mockReturnValue(['public']),
+    };
+
+    const agentService = {
+      generateSql: jest.fn().mockRejectedValue(
+        new Error(
+          `${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:[{"code":"JOIN_TYPE_MISMATCH","message":"type mismatch"}]`,
+        ),
+      ),
+    };
+
+    const sqlGuardService = {
+      validateAndNormalize: jest.fn(),
+    };
+
+    const postgresService = {
+      executeReportQuery: jest.fn(),
+    };
+
+    const service = new ReportingService(
+      envService as never,
+      schemaContextService as never,
+      agentService as never,
+      sqlGuardService as never,
+      postgresService as never,
+    );
+
+    await expect(service.execute('pending repayments by partner')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        errorCode: ERROR_CODES.SQL_CONSTRAINT_VIOLATION,
+      }),
+    });
+  });
+
   it('returns internal server error for execution failures', async () => {
     const envService = {
       shouldLogPromptText: false,

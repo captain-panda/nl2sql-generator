@@ -608,4 +608,100 @@ describe('TableCatalogService', () => {
       },
     ]);
   });
+
+  it('captures categorical value hints from enum metadata and low-cardinality text columns', async () => {
+    const envService = {
+      allowedReportTableSchemas: ['public'],
+    };
+
+    const query = jest.fn().mockImplementation((sql: string) => {
+      if (sql.includes('FROM information_schema.tables AS t')) {
+        return Promise.resolve({
+          rows: [
+            {
+              table_schema: 'public',
+              table_name: 'repayment',
+              column_name: 'id',
+              data_type: 'uuid',
+              udt_name: 'uuid',
+              is_nullable: 'NO',
+              column_default: null,
+            },
+            {
+              table_schema: 'public',
+              table_name: 'repayment',
+              column_name: 'status',
+              data_type: 'text',
+              udt_name: 'text',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+            {
+              table_schema: 'public',
+              table_name: 'repayment',
+              column_name: 'collectionType',
+              data_type: 'user-defined',
+              udt_name: 'repayment_collection_type',
+              is_nullable: 'YES',
+              column_default: null,
+            },
+          ],
+        });
+      }
+
+      if (sql.includes('JOIN pg_enum AS enum')) {
+        return Promise.resolve({
+          rows: [
+            {
+              table_schema: 'public',
+              table_name: 'repayment',
+              column_name: 'collectionType',
+              enum_label: 'AUTO_DEBIT',
+            },
+            {
+              table_schema: 'public',
+              table_name: 'repayment',
+              column_name: 'collectionType',
+              enum_label: 'NACH',
+            },
+          ],
+        });
+      }
+
+      if (sql.includes('SELECT DISTINCT CAST(status AS text) AS value')) {
+        return Promise.resolve({
+          rows: [{ value: 'COLLECTION_FAILED' }, { value: 'PRESENTATION_PENDING' }],
+        });
+      }
+
+      if (sql.includes("con.contype IN ('p', 'f', 'u', 'c', 'x')")) {
+        return Promise.resolve({ rows: [] });
+      }
+
+      return Promise.resolve({ rows: [] });
+    });
+
+    const service = new TableCatalogService(envService as never, { query } as never);
+    const schemaGraph = await service.getAllowedSchemaGraph({ forceRefresh: true });
+
+    expect(schemaGraph.tables).toEqual([
+      {
+        tableFqn: 'public.repayment',
+        schemaName: 'public',
+        tableName: 'repayment',
+        description:
+          'Table public.repayment with columns: id:uuid, status:text, "collectionType":repayment_collection_type. Categorical value hints: "collectionType"=[AUTO_DEBIT | NACH], status=[COLLECTION_FAILED | PRESENTATION_PENDING].',
+        columns: ['id', 'status', 'collectionType'],
+        columnTypes: {
+          id: 'uuid',
+          status: 'text',
+          collectionType: 'repayment_collection_type',
+        },
+        categoricalValueHints: {
+          collectionType: ['AUTO_DEBIT', 'NACH'],
+          status: ['COLLECTION_FAILED', 'PRESENTATION_PENDING'],
+        },
+      },
+    ]);
+  });
 });
