@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import OpenAI from 'openai';
+import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 
 import { EnvService } from '@common/config/env';
@@ -22,6 +23,11 @@ import { SqlConstraintCheckService, SqlConstraintViolation } from './sql-constra
 const agentSqlSchema = z.object({
   sql: z.string().min(1),
   summary: z.string().optional(),
+});
+
+const agentStructuredOutputSchema = z.object({
+  sql: z.string().min(1),
+  summary: z.string().nullable(),
 });
 
 const MAX_CONSTRAINT_RETRY_ATTEMPTS = 1;
@@ -473,22 +479,25 @@ export class AgentService {
     systemPrompt: string,
     userPrompt: string,
   ): Promise<AgentSqlOutput> {
-    const response = await this.openai.chat.completions.create({
+    const response = await this.openai.responses.parse({
       model: this.envService.config.OPENAI_MODEL,
       temperature: 0,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
+      store: false,
+      instructions: systemPrompt,
+      input: userPrompt,
+      text: {
+        format: zodTextFormat(agentStructuredOutputSchema, 'agent_sql_output'),
+      },
     });
 
-    const content = response.choices[0]?.message?.content;
-    if (!content) {
-      throw new Error('OpenAI response did not contain content.');
+    if (!response.output_parsed) {
+      throw new Error('OpenAI response did not contain parsed output.');
     }
 
-    return agentSqlSchema.parse(JSON.parse(content));
+    return agentSqlSchema.parse({
+      ...response.output_parsed,
+      summary: response.output_parsed.summary ?? undefined,
+    });
   }
 
   private getViolationCodes(violations: SqlConstraintViolation[]): string[] {

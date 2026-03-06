@@ -89,11 +89,11 @@ describe('AgentService', () => {
   };
 
   function createService(overrides?: {
-    completionCreate?: jest.Mock;
+    responsesParse?: jest.Mock;
     checkSql?: jest.Mock;
   }): {
     service: AgentService;
-    completionCreate: jest.Mock;
+    responsesParse: jest.Mock;
     checkSql: jest.Mock;
   } {
     const envService = {
@@ -107,38 +107,30 @@ describe('AgentService', () => {
       checkSql: overrides?.checkSql ?? jest.fn().mockReturnValue([]),
     } as never);
 
-    const completionCreate =
-      overrides?.completionCreate ??
+    const responsesParse =
+      overrides?.responsesParse ??
       jest.fn().mockResolvedValue({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                sql: 'SELECT 1',
-                summary: 'Health check query.',
-              }),
-            },
-          },
-        ],
+        output_parsed: {
+          sql: 'SELECT 1',
+          summary: 'Health check query.',
+        },
       });
 
     (service as any).openai = {
-      chat: {
-        completions: {
-          create: completionCreate,
-        },
+      responses: {
+        parse: responsesParse,
       },
     };
 
     return {
       service,
-      completionCreate,
+      responsesParse,
       checkSql: (service as any).sqlConstraintCheckService.checkSql,
     };
   }
 
   it('includes full compact constraint context in the system prompt', async () => {
-    const { service, completionCreate, checkSql } = createService();
+    const { service, responsesParse, checkSql } = createService();
 
     const result = await service.generateSql(baseInput);
 
@@ -146,15 +138,19 @@ describe('AgentService', () => {
       sql: 'SELECT 1',
       summary: 'Health check query.',
     });
-    expect(completionCreate).toHaveBeenCalledTimes(1);
+    expect(responsesParse).toHaveBeenCalledTimes(1);
     expect(checkSql).toHaveBeenCalledWith(
       'SELECT 1',
       baseInput.foreignKeys,
       baseInput.availableTables,
     );
 
-    const payload = completionCreate.mock.calls[0][0];
-    const systemPrompt = payload.messages[0].content as string;
+    const payload = responsesParse.mock.calls[0][0];
+    const systemPrompt = payload.instructions as string;
+    expect(payload.input).toContain('Report title: Join report');
+    expect(payload.input).toContain('User question: Show child rows joined with parent rows');
+    expect(payload.store).toBe(false);
+    expect(payload.text.format.name).toBe('agent_sql_output');
     expect(systemPrompt).toContain(
       'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
     );
@@ -195,7 +191,7 @@ describe('AgentService', () => {
   });
 
   it('lists date-only and date-and-time fields in the system prompt', async () => {
-    const { service, completionCreate, checkSql } = createService();
+    const { service, responsesParse, checkSql } = createService();
 
     await service.generateSql({
       ...baseInput,
@@ -218,7 +214,7 @@ describe('AgentService', () => {
       ],
     });
 
-    const systemPrompt = completionCreate.mock.calls[0][0].messages[0].content as string;
+    const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
     expect(systemPrompt).toContain('Date-only fields:');
     expect(systemPrompt).toContain('- spider_meta.child.business_date');
     expect(systemPrompt).toContain('Date-and-time fields:');
@@ -231,7 +227,7 @@ describe('AgentService', () => {
   });
 
   it('quotes mixed-case identifiers in the system prompt context', async () => {
-    const { service, completionCreate } = createService();
+    const { service, responsesParse } = createService();
 
     await service.generateSql({
       ...baseInput,
@@ -262,7 +258,7 @@ describe('AgentService', () => {
       ],
     });
 
-    const systemPrompt = completionCreate.mock.calls[0][0].messages[0].content as string;
+    const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
     expect(systemPrompt).toContain('public.customer (id, "partnerId")');
     expect(systemPrompt).toContain(
       'If a column name contains uppercase letters or other special characters, preserve it exactly and wrap it in double quotes.',
@@ -270,31 +266,19 @@ describe('AgentService', () => {
   });
 
   it('retries once with deterministic violation feedback and returns retry SQL when fixed', async () => {
-    const completionCreate = jest
+    const responsesParse = jest
       .fn()
       .mockResolvedValueOnce({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id',
-                summary: 'Partial join.',
-              }),
-            },
-          },
-        ],
+        output_parsed: {
+          sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id',
+          summary: 'Partial join.',
+        },
       })
       .mockResolvedValueOnce({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
-                summary: 'Fixed composite join.',
-              }),
-            },
-          },
-        ],
+        output_parsed: {
+          sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
+          summary: 'Fixed composite join.',
+        },
       });
 
     const checkSql = jest
@@ -307,48 +291,36 @@ describe('AgentService', () => {
       ])
       .mockReturnValueOnce([]);
 
-    const { service } = createService({ completionCreate, checkSql });
+    const { service } = createService({ responsesParse, checkSql });
 
     const result = await service.generateSql(baseInput);
 
-    expect(completionCreate).toHaveBeenCalledTimes(2);
+    expect(responsesParse).toHaveBeenCalledTimes(2);
     expect(checkSql).toHaveBeenCalledTimes(2);
     expect(result).toEqual({
       sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
       summary: 'Fixed composite join.',
     });
 
-    const retryUserPrompt = completionCreate.mock.calls[1][0].messages[1].content as string;
+    const retryUserPrompt = responsesParse.mock.calls[1][0].input as string;
     expect(retryUserPrompt).toContain('The previous SQL failed deterministic constraint checks.');
     expect(retryUserPrompt).toContain('[FK_COMPOSITE_PARTIAL_JOIN] Composite FK missing one key pair.');
   });
 
   it('throws SQL constraint violation when violations persist after retry', async () => {
-    const completionCreate = jest
+    const responsesParse = jest
       .fn()
       .mockResolvedValueOnce({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq',
-                summary: 'Wrong pair.',
-              }),
-            },
-          },
-        ],
+        output_parsed: {
+          sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq',
+          summary: 'Wrong pair.',
+        },
       })
       .mockResolvedValueOnce({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({
-                sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq AND c.parent_seq = p.id',
-                summary: 'Still mismatched.',
-              }),
-            },
-          },
-        ],
+        output_parsed: {
+          sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq AND c.parent_seq = p.id',
+          summary: 'Still mismatched.',
+        },
       });
 
     const checkSql = jest
@@ -366,13 +338,25 @@ describe('AgentService', () => {
         },
       ]);
 
-    const { service } = createService({ completionCreate, checkSql });
+    const { service } = createService({ responsesParse, checkSql });
 
     await expect(service.generateSql(baseInput)).rejects.toThrow(
       /^SQL_CONSTRAINT_VIOLATION:/,
     );
 
-    expect(completionCreate).toHaveBeenCalledTimes(2);
+    expect(responsesParse).toHaveBeenCalledTimes(2);
     expect(checkSql).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws when the Responses API does not return parsed output', async () => {
+    const { service } = createService({
+      responsesParse: jest.fn().mockResolvedValue({
+        output_parsed: null,
+      }),
+    });
+
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      'Failed to generate SQL: OpenAI response did not contain parsed output.',
+    );
   });
 });
