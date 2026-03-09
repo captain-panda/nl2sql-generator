@@ -44,6 +44,60 @@ describe('monitoring-eval util', () => {
       labels: ['pass', 'fail'],
       passing_labels: ['pass'],
     });
+
+    const criterion = payload.testing_criteria[0];
+    expect(criterion.type).toBe('label_model');
+    if (criterion.type !== 'label_model') {
+      throw new Error('Expected monitoring eval grader to be a label_model.');
+    }
+
+    expect(criterion.input).toHaveLength(2);
+    expect(criterion.input[0]).toMatchObject({
+      role: 'system',
+    });
+    expect(criterion.input[1]).toEqual({
+      role: 'user',
+      content: [
+        'Stored request input (may include scaffolding):',
+        '{{item.input}}',
+        '',
+        'Stored model output (may be JSON with sql and summary):',
+        '{{sample.output_text}}',
+      ].join('\n'),
+    });
+
+    const systemPrompt = criterion.input[0].content;
+    expect(typeof systemPrompt).toBe('string');
+    if (typeof systemPrompt !== 'string') {
+      throw new Error('Expected monitoring eval system prompt to be a string.');
+    }
+    expect(systemPrompt).toContain(
+      'Extract the real business ask from the line beginning "User question:".',
+    );
+    expect(systemPrompt).toContain(
+      'Use the line beginning "Report title:" only as secondary context.',
+    );
+    expect(systemPrompt).toContain(
+      'Ignore wrapper boilerplate such as "Generate SQL and a short summary sentence for the report."',
+    );
+    expect(systemPrompt).toContain(
+      'The model output may be raw SQL or structured JSON containing fields such as "sql" and "summary". Grade only the SQL.',
+    );
+    expect(systemPrompt).toContain(
+      'Return fail if you cannot identify SQL in the model output.',
+    );
+    expect(systemPrompt).toContain(
+      'including filters, joins, grouping grain, aggregation, sorting, and limits.',
+    );
+    expect(systemPrompt).toContain(
+      'wrong aggregation level, wrong join relationship, or invented constraints that were not requested.',
+    );
+    expect(systemPrompt).toContain(
+      'Do not fail for harmless aliasing, formatting, column order, or other stylistic SQL differences that do not change meaning.',
+    );
+    expect(systemPrompt).toContain(
+      'Do not judge execution outcomes, syntax-checking outcomes, or downstream system behavior.',
+    );
   });
 
   it('builds monitoring run params for stored responses filtered by prompt version', () => {

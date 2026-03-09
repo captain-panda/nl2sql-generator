@@ -74,6 +74,7 @@ npm run evals:monitor:create
 ```
 
 - Save the returned eval ID into `OPENAI_MONITORING_EVAL_ID`.
+- If you change the monitoring grader prompt in code, create a fresh eval definition and replace `OPENAI_MONITORING_EVAL_ID`; existing evals are not updated automatically.
 - Run a monitoring slice over recent stored responses:
 
 ```bash

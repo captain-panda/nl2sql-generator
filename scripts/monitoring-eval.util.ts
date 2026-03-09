@@ -10,11 +10,18 @@ export const MONITORING_EVAL_NAME = 'NL2SQL response monitor';
 export const MONITORING_GRADER_NAME = 'sql_answers_request';
 
 const MONITORING_GRADER_SYSTEM_PROMPT = [
-  'You are grading whether a generated SQL response appears to answer a natural-language business request.',
-  'Return pass only when the generated SQL response is clearly aligned with the request.',
-  'Return fail when the response is unrelated, misses required filters, joins, grouping, sorting, or aggregation, or otherwise appears not to satisfy the request.',
-  'Do not judge downstream execution outcomes, only the request and the generated SQL response text.',
-].join(' ');
+  'You are grading whether stored model output answers a stored natural-language business request.',
+  'Return either pass or fail.',
+  '1) The request input is a stored wrapper. Extract the real business ask from the line beginning "User question:".',
+  '2) Use the line beginning "Report title:" only as secondary context.',
+  '3) Ignore wrapper boilerplate such as "Generate SQL and a short summary sentence for the report."',
+  '4) The model output may be raw SQL or structured JSON containing fields such as "sql" and "summary". Grade only the SQL.',
+  '5) Return fail if you cannot identify SQL in the model output.',
+  '6) Return pass only when the SQL plausibly answers the same request and preserves all explicit requirements, including filters, joins, grouping grain, aggregation, sorting, and limits.',
+  '7) Return fail for materially wrong scope, missing explicit requirements, wrong aggregation level, wrong join relationship, or invented constraints that were not requested.',
+  '8) Do not fail for harmless aliasing, formatting, column order, or other stylistic SQL differences that do not change meaning.',
+  '9) Do not judge execution outcomes, syntax-checking outcomes, or downstream system behavior. Judge only request-to-SQL alignment.',
+].join('\n');
 
 export interface MonitoringEvalWindow {
   createdAfter: number;
@@ -69,10 +76,10 @@ export function buildMonitoringEvalCreateParams(): EvalCreateParams {
           {
             role: 'user',
             content: [
-              'Request:',
+              'Stored request input:',
               '{{item.input}}',
               '',
-              'Generated SQL response:',
+              'Stored model output (may be JSON with sql and summary):',
               '{{sample.output_text}}',
             ].join('\n'),
           },
