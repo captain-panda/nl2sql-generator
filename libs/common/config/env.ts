@@ -29,6 +29,14 @@ const booleanFromString = z
   .default('false')
   .transform((value) => value === 'true');
 
+const optionalTrimmedString = z
+  .string()
+  .optional()
+  .transform((value) => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : undefined;
+  });
+
 const schemaEmbeddingBootstrapModeSchema = z
   .enum(['manual', 'startup'])
   .default('manual');
@@ -89,6 +97,9 @@ const envSchema = z.object({
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_MODEL: z.string().min(1).default('gpt-4.1-mini'),
   OPENAI_EMBEDDING_MODEL: z.string().min(1).default('text-embedding-3-small'),
+  OPENAI_RESPONSES_STORE: booleanFromString,
+  OPENAI_PROMPT_VERSION: z.string().min(1).default('agent_sql_v1'),
+  OPENAI_MONITORING_EVAL_ID: optionalTrimmedString,
 
   PG_HOST: z.string().min(1),
   PG_PORT: z.coerce.number().int().positive().default(5432),
@@ -146,6 +157,18 @@ export class EnvService {
 
   get shouldLogResultRows(): boolean {
     return this.parsed.LOG_RESULT_ROWS;
+  }
+
+  get shouldStoreResponses(): boolean {
+    return this.parsed.OPENAI_RESPONSES_STORE;
+  }
+
+  get openAiPromptVersion(): string {
+    return this.parsed.OPENAI_PROMPT_VERSION;
+  }
+
+  get openAiMonitoringEvalId(): string | undefined {
+    return this.parsed.OPENAI_MONITORING_EVAL_ID;
   }
 
   get schemaEmbeddingBootstrapMode(): 'manual' | 'startup' {

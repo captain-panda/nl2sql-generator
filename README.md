@@ -56,6 +56,35 @@ npm run start:debug
 - To increase verbosity, set:
   - `LOG_PROMPT_TEXT=true` to print prompt text
   - `LOG_RESULT_ROWS=true` to print full output rows
+- Responses API storage is off by default:
+  - `OPENAI_RESPONSES_STORE=false`
+  - `OPENAI_PROMPT_VERSION=agent_sql_v1`
+  - `OPENAI_MONITORING_EVAL_ID=` only when running monitoring evals
+
+## Monitoring Evals
+
+- The app can optionally store Responses API outputs for monitoring evals.
+- Enable storage in staging or production by setting:
+  - `OPENAI_RESPONSES_STORE=true`
+  - `OPENAI_PROMPT_VERSION=agent_sql_v1`
+- Create the monitoring eval definition once:
+
+```bash
+npm run evals:monitor:create
+```
+
+- Save the returned eval ID into `OPENAI_MONITORING_EVAL_ID`.
+- Run a monitoring slice over recent stored responses:
+
+```bash
+npm run evals:monitor:run -- --window-hours=24
+```
+
+- Recommended rollout:
+  - enable in staging first and generate a small amount of report traffic
+  - create the eval definition and verify the report in staging
+  - in production, start with `--window-hours=1`
+  - expand to `--window-hours=24` after the first production slice looks healthy
 
 ## Switching Databases
 

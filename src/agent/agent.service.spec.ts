@@ -91,6 +91,7 @@ describe('AgentService', () => {
   function createService(overrides?: {
     responsesParse?: jest.Mock;
     checkSql?: jest.Mock;
+    config?: Record<string, unknown>;
   }): {
     service: AgentService;
     responsesParse: jest.Mock;
@@ -100,6 +101,9 @@ describe('AgentService', () => {
       config: {
         OPENAI_API_KEY: 'test-key',
         OPENAI_MODEL: 'gpt-4.1-mini',
+        OPENAI_RESPONSES_STORE: false,
+        OPENAI_PROMPT_VERSION: 'agent_sql_v1',
+        ...overrides?.config,
       },
     };
 
@@ -150,6 +154,11 @@ describe('AgentService', () => {
     expect(payload.input).toContain('Report title: Join report');
     expect(payload.input).toContain('User question: Show child rows joined with parent rows');
     expect(payload.store).toBe(false);
+    expect(payload.metadata).toEqual({
+      app: 'nl2sql-report-generator',
+      route: 'v1_reports',
+      prompt_version: 'agent_sql_v1',
+    });
     expect(payload.text.format.name).toBe('agent_sql_output');
     expect(systemPrompt).toContain(
       'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
@@ -224,6 +233,38 @@ describe('AgentService', () => {
       baseInput.foreignKeys,
       expect.any(Array),
     );
+  });
+
+  it('forwards env-controlled response storage metadata including git sha', async () => {
+    const originalGitSha = process.env.GIT_SHA;
+    process.env.GIT_SHA = 'abc123';
+
+    try {
+      const { service, responsesParse } = createService({
+        config: {
+          OPENAI_RESPONSES_STORE: true,
+          OPENAI_PROMPT_VERSION: 'agent_sql_v2',
+        },
+      });
+
+      await service.generateSql(baseInput);
+
+      expect(responsesParse.mock.calls[0][0]).toMatchObject({
+        store: true,
+        metadata: {
+          app: 'nl2sql-report-generator',
+          route: 'v1_reports',
+          prompt_version: 'agent_sql_v2',
+          git_sha: 'abc123',
+        },
+      });
+    } finally {
+      if (originalGitSha === undefined) {
+        delete process.env.GIT_SHA;
+      } else {
+        process.env.GIT_SHA = originalGitSha;
+      }
+    }
   });
 
   it('quotes mixed-case identifiers in the system prompt context', async () => {

@@ -20,6 +20,9 @@ describe('parseEnv', () => {
     ]);
     expect(parsed.LOG_PROMPT_TEXT).toBe(false);
     expect(parsed.LOG_RESULT_ROWS).toBe(false);
+    expect(parsed.OPENAI_RESPONSES_STORE).toBe(false);
+    expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v1');
+    expect(parsed.OPENAI_MONITORING_EVAL_ID).toBeUndefined();
   });
 
   it('accepts custom logging configuration', () => {
@@ -28,6 +31,9 @@ describe('parseEnv', () => {
       LOG_LEVELS: 'error,warn',
       LOG_PROMPT_TEXT: 'true',
       LOG_RESULT_ROWS: 'true',
+      OPENAI_RESPONSES_STORE: 'true',
+      OPENAI_PROMPT_VERSION: 'agent_sql_v2',
+      OPENAI_MONITORING_EVAL_ID: 'eval_123',
       SCHEMA_EMBEDDING_BOOTSTRAP_MODE: 'startup',
       ALLOWED_REPORT_TABLE_SCHEMAS: 'spider_meta,public',
     });
@@ -35,6 +41,9 @@ describe('parseEnv', () => {
     expect(parsed.LOG_LEVELS).toEqual(['error', 'warn']);
     expect(parsed.LOG_PROMPT_TEXT).toBe(true);
     expect(parsed.LOG_RESULT_ROWS).toBe(true);
+    expect(parsed.OPENAI_RESPONSES_STORE).toBe(true);
+    expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v2');
+    expect(parsed.OPENAI_MONITORING_EVAL_ID).toBe('eval_123');
     expect(parsed.SCHEMA_EMBEDDING_BOOTSTRAP_MODE).toBe('startup');
   });
 

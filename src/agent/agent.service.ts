@@ -19,6 +19,7 @@ import {
 import { getErrorMessage } from '@common/utils';
 
 import { SqlConstraintCheckService, SqlConstraintViolation } from './sql-constraint-check.service';
+import { buildResponseStorageMetadata } from '../../scripts/monitoring-eval.util';
 
 const agentSqlSchema = z.object({
   sql: z.string().min(1),
@@ -482,7 +483,11 @@ export class AgentService {
     const response = await this.openai.responses.parse({
       model: this.envService.config.OPENAI_MODEL,
       temperature: 0,
-      store: false,
+      store: this.envService.config.OPENAI_RESPONSES_STORE,
+      metadata: buildResponseStorageMetadata(
+        this.envService.config.OPENAI_PROMPT_VERSION,
+        process.env.GIT_SHA,
+      ),
       instructions: systemPrompt,
       input: userPrompt,
       text: {
