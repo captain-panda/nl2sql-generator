@@ -23,6 +23,12 @@ describe('parseEnv', () => {
     expect(parsed.OPENAI_RESPONSES_STORE).toBe(false);
     expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v1');
     expect(parsed.OPENAI_MONITORING_EVAL_ID).toBeUndefined();
+    expect(parsed.PHOENIX_ENABLED).toBe(false);
+    expect(parsed.PHOENIX_COLLECTOR_ENDPOINT).toBeUndefined();
+    expect(parsed.PHOENIX_HOST).toBeUndefined();
+    expect(parsed.PHOENIX_API_KEY).toBeUndefined();
+    expect(parsed.PHOENIX_PROJECT).toBeUndefined();
+    expect(parsed.PHOENIX_EVAL_MODEL).toBe('gpt-4.1-mini');
   });
 
   it('accepts custom logging configuration', () => {
@@ -34,6 +40,12 @@ describe('parseEnv', () => {
       OPENAI_RESPONSES_STORE: 'true',
       OPENAI_PROMPT_VERSION: 'agent_sql_v2',
       OPENAI_MONITORING_EVAL_ID: 'eval_123',
+      PHOENIX_ENABLED: 'true',
+      PHOENIX_COLLECTOR_ENDPOINT: 'http://localhost:6006/v1/traces',
+      PHOENIX_HOST: 'http://localhost:6006',
+      PHOENIX_API_KEY: 'phx_test',
+      PHOENIX_PROJECT: 'nl2sql-staging',
+      PHOENIX_EVAL_MODEL: 'gpt-4.1',
       SCHEMA_EMBEDDING_BOOTSTRAP_MODE: 'startup',
       ALLOWED_REPORT_TABLE_SCHEMAS: 'spider_meta,public',
     });
@@ -44,6 +56,14 @@ describe('parseEnv', () => {
     expect(parsed.OPENAI_RESPONSES_STORE).toBe(true);
     expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v2');
     expect(parsed.OPENAI_MONITORING_EVAL_ID).toBe('eval_123');
+    expect(parsed.PHOENIX_ENABLED).toBe(true);
+    expect(parsed.PHOENIX_COLLECTOR_ENDPOINT).toBe(
+      'http://localhost:6006/v1/traces',
+    );
+    expect(parsed.PHOENIX_HOST).toBe('http://localhost:6006');
+    expect(parsed.PHOENIX_API_KEY).toBe('phx_test');
+    expect(parsed.PHOENIX_PROJECT).toBe('nl2sql-staging');
+    expect(parsed.PHOENIX_EVAL_MODEL).toBe('gpt-4.1');
     expect(parsed.SCHEMA_EMBEDDING_BOOTSTRAP_MODE).toBe('startup');
   });
 

@@ -58,7 +58,7 @@ describe('monitoring-eval util', () => {
     expect(criterion.input[1]).toEqual({
       role: 'user',
       content: [
-        'Stored request input (may include scaffolding):',
+        'Stored request input:',
         '{{item.input}}',
         '',
         'Stored model output (may be JSON with sql and summary):',

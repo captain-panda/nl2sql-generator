@@ -4,6 +4,7 @@ dotenv.config();
 import OpenAI from 'openai';
 
 import { parseEnv } from '@common/config/env';
+import { registerPhoenixTelemetry } from '../src/telemetry/phoenix-telemetry';
 
 import {
   assertMonitoringEvalRunnable,
@@ -18,6 +19,7 @@ const MAX_POLL_ATTEMPTS = 60;
 
 async function main(): Promise<void> {
   const parsedEnv = parseEnv(process.env);
+  registerPhoenixTelemetry(parsedEnv);
   const evalId = assertMonitoringEvalRunnable(parsedEnv);
   const windowHours = parseWindowHoursArg(process.argv.slice(2));
   const window = createMonitoringEvalWindow(windowHours);

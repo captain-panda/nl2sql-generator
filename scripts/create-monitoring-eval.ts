@@ -4,11 +4,13 @@ dotenv.config();
 import OpenAI from 'openai';
 
 import { parseEnv } from '@common/config/env';
+import { registerPhoenixTelemetry } from '../src/telemetry/phoenix-telemetry';
 
 import { buildMonitoringEvalCreateParams } from './monitoring-eval.util';
 
 async function main(): Promise<void> {
   const parsedEnv = parseEnv(process.env);
+  registerPhoenixTelemetry(parsedEnv);
   const client = new OpenAI({ apiKey: parsedEnv.OPENAI_API_KEY });
 
   const evaluation = await client.evals.create(buildMonitoringEvalCreateParams());

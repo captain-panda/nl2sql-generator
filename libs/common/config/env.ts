@@ -6,6 +6,7 @@ import {
   DEFAULT_PGVECTOR_TOP_K,
   DEFAULT_QUERY_TIMEOUT_MS,
 } from '@common/constants';
+import { DEFAULT_PHOENIX_EVAL_MODEL } from '@common/evals/phoenix-eval';
 import { splitCsv } from '@common/utils';
 
 const SUPPORTED_LOG_LEVELS = [
@@ -101,6 +102,13 @@ const envSchema = z.object({
   OPENAI_PROMPT_VERSION: z.string().min(1).default('agent_sql_v1'),
   OPENAI_MONITORING_EVAL_ID: optionalTrimmedString,
 
+  PHOENIX_ENABLED: booleanFromString,
+  PHOENIX_COLLECTOR_ENDPOINT: optionalTrimmedString,
+  PHOENIX_HOST: optionalTrimmedString,
+  PHOENIX_API_KEY: optionalTrimmedString,
+  PHOENIX_PROJECT: optionalTrimmedString,
+  PHOENIX_EVAL_MODEL: z.string().min(1).default(DEFAULT_PHOENIX_EVAL_MODEL),
+
   PG_HOST: z.string().min(1),
   PG_PORT: z.coerce.number().int().positive().default(5432),
   PG_DATABASE: z.string().min(1),
@@ -169,6 +177,30 @@ export class EnvService {
 
   get openAiMonitoringEvalId(): string | undefined {
     return this.parsed.OPENAI_MONITORING_EVAL_ID;
+  }
+
+  get isPhoenixEnabled(): boolean {
+    return this.parsed.PHOENIX_ENABLED;
+  }
+
+  get phoenixCollectorEndpoint(): string | undefined {
+    return this.parsed.PHOENIX_COLLECTOR_ENDPOINT;
+  }
+
+  get phoenixHost(): string | undefined {
+    return this.parsed.PHOENIX_HOST;
+  }
+
+  get phoenixApiKey(): string | undefined {
+    return this.parsed.PHOENIX_API_KEY;
+  }
+
+  get phoenixProject(): string | undefined {
+    return this.parsed.PHOENIX_PROJECT;
+  }
+
+  get phoenixEvalModel(): string {
+    return this.parsed.PHOENIX_EVAL_MODEL;
   }
 
   get schemaEmbeddingBootstrapMode(): 'manual' | 'startup' {

@@ -6,11 +6,13 @@ import { NestFactory } from '@nestjs/core';
 import { EnvService, parseEnv } from '@common/config/env';
 import { AppModule } from './app.module';
 import { HttpLoggingInterceptor } from './logging/http-logging.interceptor';
+import { registerPhoenixTelemetry } from './telemetry/phoenix-telemetry';
 
 const bootstrapLogger = new Logger('Bootstrap');
 
 async function bootstrap() {
   const bootstrapEnv = parseEnv(process.env);
+  registerPhoenixTelemetry(bootstrapEnv);
   const app = await NestFactory.create(AppModule, {
     logger: bootstrapEnv.LOG_LEVELS,
   });

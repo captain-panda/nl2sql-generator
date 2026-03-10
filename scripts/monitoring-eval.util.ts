@@ -2,9 +2,10 @@ import type { EvalCreateParams } from 'openai/resources/evals/evals';
 import type { RunCreateParams } from 'openai/resources/evals/runs/runs';
 
 import type { EnvConfig } from '@common/config/env';
+import { REPORT_GENERATOR_APP, REPORT_GENERATOR_ROUTE } from '@common/evals/monitoring.constants';
 
-export const MONITORING_EVAL_APP = 'nl2sql-report-generator';
-export const MONITORING_EVAL_ROUTE = 'v1_reports';
+export const MONITORING_EVAL_APP = REPORT_GENERATOR_APP;
+export const MONITORING_EVAL_ROUTE = REPORT_GENERATOR_ROUTE;
 export const DEFAULT_WINDOW_HOURS = 24;
 export const MONITORING_EVAL_NAME = 'NL2SQL response monitor';
 export const MONITORING_GRADER_NAME = 'sql_answers_request';

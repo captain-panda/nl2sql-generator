@@ -60,6 +60,9 @@ npm run start:debug
   - `OPENAI_RESPONSES_STORE=false`
   - `OPENAI_PROMPT_VERSION=agent_sql_v1`
   - `OPENAI_MONITORING_EVAL_ID=` only when running monitoring evals
+- Phoenix tracing is off by default:
+  - `PHOENIX_ENABLED=false`
+  - `PHOENIX_EVAL_MODEL=gpt-4.1-mini`
 
 ## Monitoring Evals
 
@@ -86,6 +89,33 @@ npm run evals:monitor:run -- --window-hours=24
   - create the eval definition and verify the report in staging
   - in production, start with `--window-hours=1`
   - expand to `--window-hours=24` after the first production slice looks healthy
+
+## Phoenix Pre-Built Evals
+
+- Phoenix evals are a separate live-trace workflow from the OpenAI monitoring evals above.
+- Enable Phoenix tracing in the app by setting:
+  - `PHOENIX_ENABLED=true`
+  - `PHOENIX_COLLECTOR_ENDPOINT=` your Phoenix OTEL collector URL
+  - `PHOENIX_PROJECT=` your Phoenix project name or ID
+- Run the Phoenix evaluator slice by setting:
+  - `PHOENIX_HOST=` your Phoenix base URL
+  - `PHOENIX_API_KEY=` if your Phoenix deployment requires auth
+  - `PHOENIX_EVAL_MODEL=gpt-4.1-mini` or another evaluator model supported by `@ai-sdk/openai`
+
+```bash
+npm run evals:phoenix:run -- --window-hours=24
+```
+
+- The app traces one dedicated SQL-generation span per request and stores:
+  - `requestText` as report title plus user question
+  - `schemaContextText` as schema summaries plus selected tables/descriptions/columns
+  - `rawSql` as the direct model SQL before SQL guard normalization
+- The Phoenix runner applies three pre-built evaluators:
+  - document relevance for request vs selected schema context
+  - faithfulness for request + schema context vs raw SQL
+  - hallucination as an additional informational signal
+- Results are written back to Phoenix as span annotations.
+- This workflow measures retrieval relevance and SQL grounding signals. It is not a direct replacement for the OpenAI monitor’s request-to-SQL pass/fail judge.
 
 ## Switching Databases
 
