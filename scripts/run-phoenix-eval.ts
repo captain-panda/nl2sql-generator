@@ -6,17 +6,22 @@ import { openai } from '@ai-sdk/openai';
 
 import { parseEnv } from '@common/config/env';
 import {
-  registerPhoenixTelemetry,
   resolvePhoenixHost,
   resolvePhoenixProject,
 } from '../src/telemetry/phoenix-telemetry';
 
 import {
   assertPhoenixEvalRecordsFound,
+  buildPhoenixEvalExecutionPlan,
   collectPhoenixEvalRecords,
   createPhoenixEvaluatorSuite,
   createPhoenixEvalWindow,
+  DEFAULT_PHOENIX_PAGE_SIZE,
   evaluatePhoenixRecords,
+  parseConcurrencyArg,
+  parseJudgeConcurrencyArg,
+  parseMaxRecordsArg,
+  parsePageSizeArg,
   parseWindowHoursArg,
 } from './phoenix-eval.util';
 
@@ -24,11 +29,16 @@ const { getSpans, logSpanAnnotations }: typeof import('@arizeai/phoenix-client/d
   require('@arizeai/phoenix-client/spans');
 
 async function main(): Promise<void> {
+  const startedAt = Date.now();
   const parsedEnv = parseEnv(process.env);
-  registerPhoenixTelemetry(parsedEnv);
   const host = resolvePhoenixHost(parsedEnv);
   const project = resolvePhoenixProject(parsedEnv);
-  const windowHours = parseWindowHoursArg(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const windowHours = parseWindowHoursArg(argv);
+  const concurrency = parseConcurrencyArg(argv);
+  const judgeConcurrency = parseJudgeConcurrencyArg(argv);
+  const pageSize = parsePageSizeArg(argv);
+  const maxRecords = parseMaxRecordsArg(argv);
   const window = createPhoenixEvalWindow(windowHours);
 
   const client = createClient({
@@ -42,33 +52,82 @@ async function main(): Promise<void> {
     },
   });
 
-  const spans = await getAllProjectSpans(client, project, window);
-  const records = collectPhoenixEvalRecords(spans, parsedEnv.OPENAI_PROMPT_VERSION);
-  assertPhoenixEvalRecordsFound(records, parsedEnv.OPENAI_PROMPT_VERSION);
+  const fetchSpansStartedAt = Date.now();
+  console.log(
+    `Fetching Phoenix spans for the last ${window.windowHours} hour(s) from project "${project}" using page size ${pageSize}.`,
+  );
+  const { spans, pages } = await getAllProjectSpans(client, project, window, pageSize);
+  const fetchSpansElapsedMs = Date.now() - fetchSpansStartedAt;
+  console.log(`Fetched ${spans.length} span(s) across ${pages} page(s).`);
+
+  const matchedRecords = collectPhoenixEvalRecords(spans, parsedEnv.OPENAI_PROMPT_VERSION);
+  assertPhoenixEvalRecordsFound(matchedRecords, parsedEnv.OPENAI_PROMPT_VERSION);
+
+  const executionPlan = buildPhoenixEvalExecutionPlan(matchedRecords);
+  const recordsToEvaluate = maxRecords
+    ? executionPlan.records.slice(0, maxRecords)
+    : executionPlan.records;
+
+  console.log(`Prompt version: ${parsedEnv.OPENAI_PROMPT_VERSION}`);
+  console.log(`Matched records: ${executionPlan.matchedRecords}`);
+  console.log(`Pending records: ${executionPlan.pendingRecords}`);
+  console.log(
+    maxRecords
+      ? `Evaluating the first ${recordsToEvaluate.length} pending record(s) with record concurrency ${concurrency} and judge concurrency ${judgeConcurrency}.`
+      : `Evaluating ${recordsToEvaluate.length} pending record(s) with record concurrency ${concurrency} and judge concurrency ${judgeConcurrency}.`,
+  );
 
   const evaluators = createPhoenixEvaluatorSuite(openai(parsedEnv.PHOENIX_EVAL_MODEL));
-  const summary = await evaluatePhoenixRecords(records, evaluators);
+  const progressInterval =
+    recordsToEvaluate.length > 0
+      ? Math.min(25, Math.max(10, Math.ceil(recordsToEvaluate.length / 10)))
+      : 0;
 
-  await logSpanAnnotations({
-    client,
-    spanAnnotations: summary.annotations,
+  const evaluationStartedAt = Date.now();
+  const summary = await evaluatePhoenixRecords(recordsToEvaluate, evaluators, {
+    concurrency,
+    judgeConcurrency,
+    onRecordComplete: ({ completedRecords, totalRecords }) => {
+      if (
+        progressInterval > 0 &&
+        (completedRecords % progressInterval === 0 || completedRecords === totalRecords)
+      ) {
+        console.log(`Evaluated ${completedRecords}/${totalRecords} pending record(s)...`);
+      }
+    },
   });
+  const evaluationElapsedMs = Date.now() - evaluationStartedAt;
+
+  const uploadStartedAt = Date.now();
+  if (summary.annotations.length > 0) {
+    await logSpanAnnotations({
+      client,
+      spanAnnotations: summary.annotations,
+    });
+  }
+  const uploadElapsedMs = Date.now() - uploadStartedAt;
 
   console.log(`Window: last ${window.windowHours} hour(s)`);
-  console.log(`Prompt version: ${parsedEnv.OPENAI_PROMPT_VERSION}`);
-  console.log(`Matched spans: ${summary.totalRecords}`);
+  console.log(`Evaluated records: ${summary.totalRecords}`);
+  console.log(`Uploaded annotations: ${summary.annotations.length}`);
   printAggregate('document_relevance', summary.perEvaluator.relevance);
   printAggregate('faithfulness', summary.perEvaluator.faithfulness);
   printAggregate('hallucination', summary.perEvaluator.hallucination);
+  console.log(`Fetch spans time: ${formatDuration(fetchSpansElapsedMs)}`);
+  console.log(`Evaluation time: ${formatDuration(evaluationElapsedMs)}`);
+  console.log(`Upload time: ${formatDuration(uploadElapsedMs)}`);
+  console.log(`Total elapsed: ${formatDuration(Date.now() - startedAt)}`);
 }
 
 async function getAllProjectSpans(
   client: ReturnType<typeof createClient>,
   project: string,
   window: ReturnType<typeof createPhoenixEvalWindow>,
+  pageSize = DEFAULT_PHOENIX_PAGE_SIZE,
 ) {
   const spans: Awaited<ReturnType<typeof getSpans>>['spans'] = [];
   let cursor: string | null | undefined;
+  let pages = 0;
 
   do {
     const page = await getSpans({
@@ -77,14 +136,22 @@ async function getAllProjectSpans(
       startTime: window.startTime,
       endTime: window.endTime,
       cursor,
-      limit: 100,
+      limit: pageSize,
     });
 
+    pages += 1;
     spans.push(...page.spans);
     cursor = page.nextCursor;
   } while (cursor);
 
-  return spans;
+  return {
+    spans,
+    pages,
+  };
+}
+
+function formatDuration(durationMs: number): string {
+  return `${(durationMs / 1000).toFixed(2)}s`;
 }
 
 function printAggregate(

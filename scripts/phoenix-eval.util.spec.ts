@@ -9,9 +9,21 @@ import {
 
 import {
   assertPhoenixEvalRecordsFound,
+  buildPhoenixEvalExecutionPlan,
   createPhoenixEvaluatorSuite,
+  DEFAULT_PHOENIX_EVAL_CONCURRENCY,
+  DEFAULT_PHOENIX_JUDGE_CONCURRENCY,
+  DEFAULT_PHOENIX_PAGE_SIZE,
   evaluatePhoenixRecords,
   extractPhoenixEvalRecord,
+  parseConcurrencyArg,
+  parseJudgeConcurrencyArg,
+  parseMaxRecordsArg,
+  parsePageSizeArg,
+  parseWindowHoursArg,
+  PHOENIX_EVALUATOR_NAMES,
+  type PhoenixEvaluatorSuite,
+  type PhoenixPreparedEvalRecord,
 } from './phoenix-eval.util';
 
 describe('phoenix-eval util', () => {
@@ -76,21 +88,15 @@ describe('phoenix-eval util', () => {
   it('marks faithfulness and hallucination as errored when raw sql is missing', async () => {
     const summary = await evaluatePhoenixRecords(
       [
-        {
-          traceId: 'trace-1',
-          spanId: 'span-1',
-          requestText: 'Report title: Join report\nUser question: Show joined rows',
-          schemaContextText:
-            'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
-          app: 'nl2sql-report-generator',
-          route: 'v1_reports',
-          promptVersion: 'agent_sql_v1',
-          model: 'gpt-4.1-mini',
-        },
+        createPreparedEvalRecord('span-1', undefined, [
+          'relevance',
+          'faithfulness',
+          'hallucination',
+        ]),
       ],
       {
         relevance: {
-          name: 'document_relevance',
+          name: PHOENIX_EVALUATOR_NAMES.relevance,
           evaluate: jest.fn().mockResolvedValue({
             label: 'relevant',
             score: 1,
@@ -98,11 +104,11 @@ describe('phoenix-eval util', () => {
           }),
         },
         faithfulness: {
-          name: 'faithfulness',
+          name: PHOENIX_EVALUATOR_NAMES.faithfulness,
           evaluate: jest.fn(),
         },
         hallucination: {
-          name: 'hallucination',
+          name: PHOENIX_EVALUATOR_NAMES.hallucination,
           evaluate: jest.fn(),
         },
       },
@@ -127,78 +133,285 @@ describe('phoenix-eval util', () => {
       total: 1,
     });
     expect(summary.annotations[1]).toMatchObject({
-      name: 'faithfulness',
+      name: PHOENIX_EVALUATOR_NAMES.faithfulness,
       label: 'errored',
     });
     expect(summary.annotations[2]).toMatchObject({
-      name: 'hallucination',
+      name: PHOENIX_EVALUATOR_NAMES.hallucination,
       label: 'errored',
     });
   });
 
-  it('marks evaluator failures as errored and preserves other evaluator results', async () => {
-    const record: PhoenixEvalRecord = {
-      traceId: 'trace-1',
-      spanId: 'span-1',
-      requestText: 'Report title: Join report\nUser question: Show joined rows',
-      schemaContextText:
-        'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
-      rawSql: 'SELECT 1',
-      app: 'nl2sql-report-generator',
-      route: 'v1_reports',
-      promptVersion: 'agent_sql_v1',
-      model: 'gpt-4.1-mini',
-    };
+  it('runs all pending evaluators in parallel for a single record', async () => {
+    let activeEvaluations = 0;
+    let maxActiveEvaluations = 0;
+
+    const createParallelEvaluator = (name: string, label: string) => ({
+      name,
+      evaluate: jest.fn().mockImplementation(async () => {
+        activeEvaluations += 1;
+        maxActiveEvaluations = Math.max(maxActiveEvaluations, activeEvaluations);
+        await sleep(20);
+        activeEvaluations -= 1;
+        return {
+          label,
+          score: 1,
+          explanation: `${name} completed.`,
+        };
+      }),
+    });
 
     const summary = await evaluatePhoenixRecords(
-      [record],
+      [
+        createPreparedEvalRecord('span-1', 'SELECT 1', [
+          'relevance',
+          'faithfulness',
+          'hallucination',
+        ]),
+      ],
+      {
+        relevance: createParallelEvaluator(PHOENIX_EVALUATOR_NAMES.relevance, 'relevant'),
+        faithfulness: createParallelEvaluator(PHOENIX_EVALUATOR_NAMES.faithfulness, 'faithful'),
+        hallucination: createParallelEvaluator(
+          PHOENIX_EVALUATOR_NAMES.hallucination,
+          'factual',
+        ),
+      },
+      {
+        concurrency: 1,
+        judgeConcurrency: 3,
+      },
+    );
+
+    expect(maxActiveEvaluations).toBe(3);
+    expect(summary.annotations.map((annotation) => annotation.name)).toEqual([
+      PHOENIX_EVALUATOR_NAMES.relevance,
+      PHOENIX_EVALUATOR_NAMES.faithfulness,
+      PHOENIX_EVALUATOR_NAMES.hallucination,
+    ]);
+  });
+
+  it('processes records concurrently while preserving annotation order', async () => {
+    const recordOne = createPreparedEvalRecord('span-1', 'SELECT 1', [
+      'relevance',
+      'faithfulness',
+      'hallucination',
+    ]);
+    const recordTwo = createPreparedEvalRecord('span-2', 'SELECT 2', [
+      'relevance',
+      'faithfulness',
+      'hallucination',
+    ]);
+
+    const summary = await evaluatePhoenixRecords(
+      [recordOne, recordTwo],
       {
         relevance: {
-          name: 'document_relevance',
-          evaluate: jest.fn().mockResolvedValue({
-            label: 'unrelated',
-            score: 0,
-            explanation: 'Wrong schema context.',
+          name: PHOENIX_EVALUATOR_NAMES.relevance,
+          evaluate: jest.fn().mockImplementation(async (record: PhoenixEvalRecord) => {
+            if (record.spanId === 'span-1') {
+              await sleep(20);
+            }
+
+            return {
+              label: 'relevant',
+              score: 1,
+              explanation: `Relevant for ${record.spanId}.`,
+            };
           }),
         },
         faithfulness: {
-          name: 'faithfulness',
-          evaluate: jest.fn().mockRejectedValue(new Error('LLM judge timeout')),
-        },
-        hallucination: {
-          name: 'hallucination',
+          name: PHOENIX_EVALUATOR_NAMES.faithfulness,
           evaluate: jest.fn().mockResolvedValue({
-            label: 'factual',
-            score: 0,
-            explanation: 'SQL stays within context.',
+            label: 'faithful',
+            score: 1,
+            explanation: 'Faithful SQL.',
           }),
         },
+        hallucination: {
+          name: PHOENIX_EVALUATOR_NAMES.hallucination,
+          evaluate: jest.fn().mockResolvedValue({
+            label: 'factual',
+            score: 1,
+            explanation: 'Grounded SQL.',
+          }),
+        },
+      },
+      {
+        concurrency: 2,
+        judgeConcurrency: 6,
       },
     );
 
     expect(summary.perEvaluator.relevance).toEqual({
-      passed: 0,
-      failed: 1,
-      errored: 0,
-      total: 1,
-    });
-    expect(summary.perEvaluator.faithfulness).toEqual({
-      passed: 0,
+      passed: 2,
       failed: 0,
-      errored: 1,
-      total: 1,
+      errored: 0,
+      total: 2,
     });
-    expect(summary.perEvaluator.hallucination).toEqual({
+    expect(summary.annotations.map((annotation) => annotation.spanId)).toEqual([
+      'span-1',
+      'span-1',
+      'span-1',
+      'span-2',
+      'span-2',
+      'span-2',
+    ]);
+  });
+
+  it('builds an execution plan that reevaluates every matched record', () => {
+    const plan = buildPhoenixEvalExecutionPlan(
+      [
+        createEvalRecord('span-1', 'SELECT 1'),
+        createEvalRecord('span-2', 'SELECT 2'),
+        createEvalRecord('span-3', 'SELECT 3'),
+        createEvalRecord('span-4', 'SELECT 4'),
+      ],
+    );
+
+    expect(plan.matchedRecords).toBe(4);
+    expect(plan.skippedCompleteRecords).toBe(0);
+    expect(plan.pendingRecords).toBe(4);
+    expect(plan.partialRecords).toBe(0);
+    expect(plan.records).toEqual([
+      createPreparedEvalRecord('span-1', 'SELECT 1', [
+        'relevance',
+        'faithfulness',
+        'hallucination',
+      ]),
+      createPreparedEvalRecord('span-2', 'SELECT 2', [
+        'relevance',
+        'faithfulness',
+        'hallucination',
+      ]),
+      createPreparedEvalRecord('span-3', 'SELECT 3', [
+        'relevance',
+        'faithfulness',
+        'hallucination',
+      ]),
+      createPreparedEvalRecord('span-4', 'SELECT 4', [
+        'relevance',
+        'faithfulness',
+        'hallucination',
+      ]),
+    ]);
+  });
+
+  it('retries transient evaluator failures and eventually succeeds', async () => {
+    const relevanceEvaluator = {
+      name: PHOENIX_EVALUATOR_NAMES.relevance,
+      evaluate: jest
+        .fn()
+        .mockRejectedValueOnce(Object.assign(new Error('rate limit'), { status: 429 }))
+        .mockRejectedValueOnce(Object.assign(new Error('rate limit'), { status: 429 }))
+        .mockResolvedValue({
+          label: 'relevant',
+          score: 1,
+          explanation: 'Recovered after retry.',
+        }),
+    };
+
+    const summary = await evaluatePhoenixRecords(
+      [createPreparedEvalRecord('span-1', 'SELECT 1', ['relevance'])],
+      buildEvaluatorSuite(relevanceEvaluator),
+      {
+        concurrency: 1,
+        judgeConcurrency: 1,
+      },
+    );
+
+    expect(relevanceEvaluator.evaluate).toHaveBeenCalledTimes(3);
+    expect(summary.perEvaluator.relevance).toEqual({
       passed: 1,
       failed: 0,
       errored: 0,
       total: 1,
     });
-    expect(summary.annotations[1]).toMatchObject({
-      name: 'faithfulness',
-      label: 'errored',
-      explanation: 'LLM judge timeout',
+    expect(summary.annotations[0]).toMatchObject({
+      name: PHOENIX_EVALUATOR_NAMES.relevance,
+      label: 'relevant',
     });
+  });
+
+  it('does not retry non-transient evaluator failures', async () => {
+    const relevanceEvaluator = {
+      name: PHOENIX_EVALUATOR_NAMES.relevance,
+      evaluate: jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('bad request'), { status: 400 })),
+    };
+
+    const summary = await evaluatePhoenixRecords(
+      [createPreparedEvalRecord('span-1', 'SELECT 1', ['relevance'])],
+      buildEvaluatorSuite(relevanceEvaluator),
+      {
+        concurrency: 1,
+        judgeConcurrency: 1,
+      },
+    );
+
+    expect(relevanceEvaluator.evaluate).toHaveBeenCalledTimes(1);
+    expect(summary.annotations[0]).toMatchObject({
+      name: PHOENIX_EVALUATOR_NAMES.relevance,
+      label: 'errored',
+      explanation: 'bad request',
+    });
+  });
+
+  it('produces errored annotations after exhausting transient retries', async () => {
+    const relevanceEvaluator = {
+      name: PHOENIX_EVALUATOR_NAMES.relevance,
+      evaluate: jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('temporarily unavailable'), { status: 503 })),
+    };
+
+    const summary = await evaluatePhoenixRecords(
+      [createPreparedEvalRecord('span-1', 'SELECT 1', ['relevance'])],
+      buildEvaluatorSuite(relevanceEvaluator),
+      {
+        concurrency: 1,
+        judgeConcurrency: 1,
+      },
+    );
+
+    expect(relevanceEvaluator.evaluate).toHaveBeenCalledTimes(3);
+    expect(summary.perEvaluator.relevance).toEqual({
+      passed: 0,
+      failed: 0,
+      errored: 1,
+      total: 1,
+    });
+    expect(summary.annotations[0]).toMatchObject({
+      name: PHOENIX_EVALUATOR_NAMES.relevance,
+      label: 'errored',
+      explanation: 'temporarily unavailable',
+    });
+  });
+
+  it('parses Phoenix CLI arguments with useful defaults', () => {
+    expect(parseWindowHoursArg([])).toBe(24);
+    expect(parseConcurrencyArg([])).toBe(DEFAULT_PHOENIX_EVAL_CONCURRENCY);
+    expect(parseJudgeConcurrencyArg([])).toBe(DEFAULT_PHOENIX_JUDGE_CONCURRENCY);
+    expect(parsePageSizeArg([])).toBe(DEFAULT_PHOENIX_PAGE_SIZE);
+    expect(parseMaxRecordsArg([])).toBeUndefined();
+  });
+
+  it('parses inline and spaced Phoenix CLI arguments', () => {
+    expect(parseWindowHoursArg(['--window-hours=6'])).toBe(6);
+    expect(parseConcurrencyArg(['--concurrency', '8'])).toBe(8);
+    expect(parseJudgeConcurrencyArg(['--judge-concurrency=12'])).toBe(12);
+    expect(parsePageSizeArg(['--page-size=250'])).toBe(250);
+    expect(parseMaxRecordsArg(['--max-records', '20'])).toBe(20);
+  });
+
+  it('rejects invalid Phoenix CLI arguments', () => {
+    expect(() => parseConcurrencyArg(['--concurrency=0'])).toThrow('--concurrency');
+    expect(() => parseJudgeConcurrencyArg(['--judge-concurrency', 'abc'])).toThrow(
+      '--judge-concurrency',
+    );
+    expect(() => parsePageSizeArg(['--page-size', 'abc'])).toThrow('--page-size');
+    expect(() => parseMaxRecordsArg(['--max-records=-1'])).toThrow('--max-records');
   });
 
   it('throws when no Phoenix eval spans are found for the selected prompt version', () => {
@@ -216,4 +429,58 @@ function buildOtlpAttributes(attributes: Record<string, string | boolean>) {
         ? { bool_value: value }
         : { string_value: value },
   }));
+}
+
+function createEvalRecord(spanId: string, rawSql?: string): PhoenixEvalRecord {
+  return {
+    traceId: `trace-${spanId}`,
+    spanId,
+    requestText: 'Report title: Join report\nUser question: Show joined rows',
+    schemaContextText:
+      'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
+    rawSql,
+    app: 'nl2sql-report-generator',
+    route: 'v1_reports',
+    promptVersion: 'agent_sql_v1',
+    model: 'gpt-4.1-mini',
+  };
+}
+
+function createPreparedEvalRecord(
+  spanId: string,
+  rawSql: string | undefined,
+  pendingEvaluators: PhoenixPreparedEvalRecord['pendingEvaluators'],
+): PhoenixPreparedEvalRecord {
+  return {
+    record: createEvalRecord(spanId, rawSql),
+    pendingEvaluators,
+  };
+}
+
+function buildEvaluatorSuite(
+  relevance: PhoenixEvaluatorSuite['relevance'],
+): PhoenixEvaluatorSuite {
+  return {
+    relevance,
+    faithfulness: {
+      name: PHOENIX_EVALUATOR_NAMES.faithfulness,
+      evaluate: jest.fn().mockResolvedValue({
+        label: 'faithful',
+        score: 1,
+        explanation: 'Faithful SQL.',
+      }),
+    },
+    hallucination: {
+      name: PHOENIX_EVALUATOR_NAMES.hallucination,
+      evaluate: jest.fn().mockResolvedValue({
+        label: 'factual',
+        score: 1,
+        explanation: 'Grounded SQL.',
+      }),
+    },
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

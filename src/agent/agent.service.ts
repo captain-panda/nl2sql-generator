@@ -136,7 +136,11 @@ export class AgentService {
       .join('\n');
 
     const compactConstraintContext = JSON.stringify(this.buildCompactConstraintContext(input));
-    const requestText = buildPhoenixEvalRequestText(input.title, input.prompt);
+    const agentRequestText = [
+      `Report title: ${input.title ?? 'Untitled report'}`,
+      `User question: ${input.prompt}`,
+    ].join('\n');
+    const requestText = buildPhoenixEvalRequestText(input.prompt);
     const schemaContextText = buildPhoenixEvalSchemaContextText({
       availableTables: input.availableTables,
       schemaSummaries: input.schemaSummaries,
@@ -149,6 +153,13 @@ export class AgentService {
       },
       requestText,
       schemaContextText,
+      {
+        reportTitle: input.title,
+        selectedSchemas: Array.from(
+          new Set(input.availableTables.map((table) => table.schemaName)),
+        ).sort((left, right) => left.localeCompare(right)),
+        selectedTableCount: input.availableTables.length,
+      },
     );
 
     const systemPrompt = [
@@ -199,7 +210,7 @@ export class AgentService {
     ].join('\n');
 
     const userPrompt = [
-      requestText,
+      agentRequestText,
       'Generate SQL and a short summary sentence for the report.',
     ].join('\n');
 

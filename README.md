@@ -106,6 +106,13 @@ npm run evals:monitor:run -- --window-hours=24
 npm run evals:phoenix:run -- --window-hours=24
 ```
 
+- The Phoenix runner fetches spans in larger pages and evaluates records concurrently by default.
+- Useful tuning flags:
+  - `--concurrency=5` controls how many records are processed in parallel
+  - `--judge-concurrency=15` controls the total simultaneous evaluator calls to OpenAI
+  - `--page-size=500` controls how many Phoenix spans are fetched per page
+  - `--max-records=25` caps the run for quick smoke checks
+- The runner reevaluates every matched Phoenix span in the selected time window on each run.
 - The app traces one dedicated SQL-generation span per request and stores:
   - `requestText` as report title plus user question
   - `schemaContextText` as schema summaries plus selected tables/descriptions/columns

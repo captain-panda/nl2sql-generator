@@ -1,3 +1,28 @@
+const mockSpanSetAttributes = jest.fn();
+const mockSpanSetStatus = jest.fn();
+const mockSpanEnd = jest.fn();
+const mockStartActiveSpan = jest.fn(async (_name: string, callback: (span: unknown) => unknown) =>
+  callback({
+    setAttributes: mockSpanSetAttributes,
+    setStatus: mockSpanSetStatus,
+    end: mockSpanEnd,
+  }),
+);
+
+jest.mock('@arizeai/phoenix-otel', () => ({
+  SpanStatusCode: {
+    OK: 'OK',
+    ERROR: 'ERROR',
+  },
+  trace: {
+    getTracer: jest.fn(() => ({
+      startActiveSpan: mockStartActiveSpan,
+    })),
+  },
+}));
+
+import { PHOENIX_EVAL_ATTRIBUTE_KEYS } from '@common/evals/phoenix-eval';
+
 import { AgentService } from './agent.service';
 
 describe('AgentService', () => {
@@ -87,6 +112,13 @@ describe('AgentService', () => {
       },
     ],
   };
+
+  beforeEach(() => {
+    mockSpanSetAttributes.mockClear();
+    mockSpanSetStatus.mockClear();
+    mockSpanEnd.mockClear();
+    mockStartActiveSpan.mockClear();
+  });
 
   function createService(overrides?: {
     responsesParse?: jest.Mock;
@@ -233,6 +265,92 @@ describe('AgentService', () => {
       baseInput.foreignKeys,
       expect.any(Array),
     );
+  });
+
+  it('records Phoenix inputs using prompt-only request text and richer schema/table context', async () => {
+    const { service } = createService();
+
+    await service.generateSql({
+      ...baseInput,
+      availableTables: [
+        {
+          tableFqn: 'public.customer',
+          schemaName: 'public',
+          tableName: 'customer',
+          description: 'Customer rows.',
+          columns: ['status', 'partnerId', 'id'],
+          columnTypes: {
+            status: 'text',
+            partnerId: 'uuid',
+            id: 'integer',
+          } as Record<string, string>,
+          categoricalValueHints: {
+            status: ['PENDING', 'ACTIVE'],
+          },
+        },
+        {
+          tableFqn: 'spider_meta.child',
+          schemaName: 'spider_meta',
+          tableName: 'child',
+          description: 'Child rows.',
+          columns: ['parent_seq', 'parent_id'],
+          columnTypes: {
+            parent_seq: 'integer',
+            parent_id: 'integer',
+          } as Record<string, string>,
+        },
+      ],
+      primaryKeys: [],
+      foreignKeys: [],
+      uniqueKeys: [],
+      checkConstraints: [],
+      exclusionConstraints: [],
+      columnRules: [],
+      schemaSummaries: [
+        {
+          schemaName: 'spider_meta',
+          summary: 'Spider benchmark metadata and split-specific NL↔SQL examples.',
+        },
+        {
+          schemaName: 'public',
+          summary: 'Customer and partner operational data.',
+        },
+      ],
+    });
+
+    expect(mockSpanSetAttributes).toHaveBeenCalled();
+
+    const initialAttributes = mockSpanSetAttributes.mock.calls[0][0];
+    expect(initialAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.requestText]).toBe(
+      'Show child rows joined with parent rows',
+    );
+    expect(initialAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.requestText]).not.toContain(
+      'Report title:',
+    );
+    expect(initialAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.reportTitle]).toBe('Join report');
+    expect(initialAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.selectedSchemas]).toBe(
+      'public, spider_meta',
+    );
+    expect(initialAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.selectedTableCount]).toBe(2);
+    expect(initialAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.schemaContextText]).toBe(
+      [
+        'Selected schema summaries:',
+        '- public: Customer and partner operational data.',
+        '- spider_meta: Spider benchmark metadata and split-specific NL↔SQL examples.',
+        'Selected tables:',
+        '- public.customer',
+        '  Description: Customer rows.',
+        '  Columns: id: integer, "partnerId": uuid, status: text',
+        '  Categorical value hints: status=[ACTIVE | PENDING]',
+        '- spider_meta.child',
+        '  Description: Child rows.',
+        '  Columns: parent_id: integer, parent_seq: integer',
+      ].join('\n'),
+    );
+
+    const finalAttributes =
+      mockSpanSetAttributes.mock.calls[mockSpanSetAttributes.mock.calls.length - 1][0];
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]).toBe('SELECT 1');
   });
 
   it('forwards env-controlled response storage metadata including git sha', async () => {

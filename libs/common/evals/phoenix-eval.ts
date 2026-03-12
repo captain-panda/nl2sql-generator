@@ -13,6 +13,9 @@ export const PHOENIX_EVAL_ATTRIBUTE_KEYS = {
   promptVersion: 'phoenix.eval.prompt_version',
   gitSha: 'phoenix.eval.git_sha',
   model: 'phoenix.eval.model',
+  reportTitle: 'phoenix.eval.report_title',
+  selectedSchemas: 'phoenix.eval.selected_schemas',
+  selectedTableCount: 'phoenix.eval.selected_table_count',
   requestText: 'phoenix.eval.request_text',
   schemaContextText: 'phoenix.eval.schema_context_text',
   rawSql: 'phoenix.eval.raw_sql',
@@ -33,6 +36,9 @@ export interface PhoenixEvalSpanPayload {
   promptVersion: string;
   gitSha?: string;
   model: string;
+  reportTitle?: string;
+  selectedSchemas?: string;
+  selectedTableCount?: number;
   requestText: string;
   schemaContextText: string;
   rawSql?: string;
@@ -60,14 +66,14 @@ export interface BuildPhoenixEvalSchemaContextArgs {
   schemaSummaries: SchemaSummary[];
 }
 
-export function buildPhoenixEvalRequestText(
-  title: string | undefined,
-  prompt: string,
-): string {
-  return [
-    `Report title: ${title ?? 'Untitled report'}`,
-    `User question: ${prompt}`,
-  ].join('\n');
+export interface PhoenixEvalDebugContext {
+  reportTitle?: string;
+  selectedSchemas?: string[];
+  selectedTableCount?: number;
+}
+
+export function buildPhoenixEvalRequestText(prompt: string): string {
+  return prompt;
 }
 
 export function buildPhoenixEvalSchemaContextText({
@@ -85,10 +91,35 @@ export function buildPhoenixEvalSchemaContextText({
     .map((table) => {
       const sortedColumns = [...table.columns]
         .sort((left, right) => left.localeCompare(right))
-        .map((columnName) => formatSqlIdentifier(columnName))
+        .map(
+          (columnName) =>
+            `${formatSqlIdentifier(columnName)}: ${table.columnTypes[columnName] ?? 'unknown'}`,
+        )
+        .join(', ');
+      const categoricalHintEntries = Object.entries(table.categoricalValueHints ?? {})
+        .sort((left, right) => left[0].localeCompare(right[0]))
+        .map(([columnName, values]) => {
+          const renderedValues = Array.from(
+            new Set(values.map((value) => value.trim()).filter((value) => value.length > 0)),
+          )
+            .sort((left, right) => left.localeCompare(right))
+            .join(' | ');
+
+          return renderedValues
+            ? `${formatSqlIdentifier(columnName)}=[${renderedValues}]`
+            : null;
+        })
+        .filter((entry): entry is string => Boolean(entry))
         .join(', ');
 
-      return `- ${table.tableFqn}: ${table.description || 'No description provided.'} Columns: ${sortedColumns || 'none'}`;
+      return [
+        `- ${table.tableFqn}`,
+        `  Description: ${table.description || 'No description provided.'}`,
+        `  Columns: ${sortedColumns || 'none'}`,
+        ...(categoricalHintEntries
+          ? [`  Categorical value hints: ${categoricalHintEntries}`]
+          : []),
+      ].join('\n');
     });
 
   return [
@@ -101,8 +132,8 @@ export function buildPhoenixEvalSchemaContextText({
 
 export function buildPhoenixEvalSpanAttributes(
   record: PhoenixEvalSpanPayload,
-): Record<string, string | boolean> {
-  const attributes: Record<string, string | boolean> = {
+): Record<string, string | boolean | number> {
+  const attributes: Record<string, string | boolean | number> = {
     [PHOENIX_EVAL_ATTRIBUTE_KEYS.spanType]: PHOENIX_EVAL_SPAN_TYPE,
     [PHOENIX_EVAL_ATTRIBUTE_KEYS.app]: record.app,
     [PHOENIX_EVAL_ATTRIBUTE_KEYS.route]: record.route,
@@ -114,6 +145,18 @@ export function buildPhoenixEvalSpanAttributes(
 
   if (record.gitSha) {
     attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.gitSha] = record.gitSha;
+  }
+
+  if (record.reportTitle) {
+    attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.reportTitle] = record.reportTitle;
+  }
+
+  if (record.selectedSchemas) {
+    attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.selectedSchemas] = record.selectedSchemas;
+  }
+
+  if (record.selectedTableCount !== undefined) {
+    attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.selectedTableCount] = record.selectedTableCount;
   }
 
   if (record.rawSql) {
@@ -139,6 +182,7 @@ export function createBasePhoenixEvalRecord(
   metadata: PhoenixEvalSpanMetadata,
   requestText: string,
   schemaContextText: string,
+  debugContext?: PhoenixEvalDebugContext,
 ): PhoenixEvalSpanPayload {
   return {
     app: REPORT_GENERATOR_APP,
@@ -146,6 +190,9 @@ export function createBasePhoenixEvalRecord(
     promptVersion: metadata.promptVersion,
     gitSha: normalizeOptionalText(metadata.gitSha),
     model: metadata.model,
+    reportTitle: normalizeOptionalText(debugContext?.reportTitle),
+    selectedSchemas: normalizeOptionalText(debugContext?.selectedSchemas?.join(', ')),
+    selectedTableCount: debugContext?.selectedTableCount,
     requestText,
     schemaContextText,
   };

@@ -17,17 +17,48 @@ import {
 import { REPORT_GENERATOR_APP, REPORT_GENERATOR_ROUTE } from '@common/evals/monitoring.constants';
 
 export const DEFAULT_WINDOW_HOURS = 24;
+export const DEFAULT_PHOENIX_EVAL_CONCURRENCY = 5;
+export const DEFAULT_PHOENIX_JUDGE_CONCURRENCY = 15;
+export const DEFAULT_PHOENIX_PAGE_SIZE = 500;
 type LogSpanAnnotationsParams =
   import('@arizeai/phoenix-client/dist/src/spans/logSpanAnnotations').LogSpanAnnotationsParams;
 
-const PHOENIX_EVAL_PASS_LABELS = {
+export const PHOENIX_EVALUATOR_KEYS = ['relevance', 'faithfulness', 'hallucination'] as const;
+export type PhoenixEvaluatorKey = (typeof PHOENIX_EVALUATOR_KEYS)[number];
+export type PhoenixEvalStatus = 'passed' | 'failed' | 'errored';
+
+export const PHOENIX_EVALUATOR_NAMES: Record<PhoenixEvaluatorKey, string> = {
+  relevance: 'document_relevance',
+  faithfulness: 'faithfulness',
+  hallucination: 'hallucination',
+};
+export const PHOENIX_EVALUATOR_ANNOTATION_NAMES = [
+  PHOENIX_EVALUATOR_NAMES.relevance,
+  PHOENIX_EVALUATOR_NAMES.faithfulness,
+  PHOENIX_EVALUATOR_NAMES.hallucination,
+] as const;
+const PHOENIX_EVAL_PASS_LABELS: Record<PhoenixEvaluatorKey, ReadonlySet<string>> = {
   relevance: new Set(['relevant']),
   faithfulness: new Set(['faithful']),
   hallucination: new Set(['factual']),
-} as const;
-
-export type PhoenixEvaluatorKey = keyof typeof PHOENIX_EVAL_PASS_LABELS;
-export type PhoenixEvalStatus = 'passed' | 'failed' | 'errored';
+};
+const RETRY_DELAYS_MS = [500, 1000, 2000] as const;
+const TRANSIENT_ERROR_CODES = new Set([
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETRESET',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
 type SpanAnnotation = LogSpanAnnotationsParams['spanAnnotations'][number];
 
 export interface PhoenixEvalWindow {
@@ -42,11 +73,7 @@ export interface PhoenixEvaluator {
   inputMapping?: Record<string, unknown>;
 }
 
-export interface PhoenixEvaluatorSuite {
-  relevance: PhoenixEvaluator;
-  faithfulness: PhoenixEvaluator;
-  hallucination: PhoenixEvaluator;
-}
+export type PhoenixEvaluatorSuite = Record<PhoenixEvaluatorKey, PhoenixEvaluator>;
 
 export interface PhoenixEvaluatorAggregate {
   passed: number;
@@ -59,6 +86,24 @@ export interface PhoenixEvalRunSummary {
   totalRecords: number;
   perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate>;
   annotations: LogSpanAnnotationsParams['spanAnnotations'];
+}
+
+export interface PhoenixEvalProgress {
+  completedRecords: number;
+  totalRecords: number;
+}
+
+export interface PhoenixPreparedEvalRecord {
+  record: PhoenixEvalRecord;
+  pendingEvaluators: PhoenixEvaluatorKey[];
+}
+
+export interface PhoenixEvalExecutionPlan {
+  matchedRecords: number;
+  skippedCompleteRecords: number;
+  pendingRecords: number;
+  partialRecords: number;
+  records: PhoenixPreparedEvalRecord[];
 }
 
 type PhoenixOtlpAnyValue = {
@@ -100,17 +145,47 @@ export function createPhoenixEvalWindow(
 }
 
 export function parseWindowHoursArg(argv: string[]): number {
-  const inlineArg = argv.find((arg) => arg.startsWith('--window-hours='));
-  if (inlineArg) {
-    return parseWindowHoursValue(inlineArg.split('=')[1]);
-  }
+  return parseRequiredPositiveIntArg(
+    argv,
+    '--window-hours',
+    DEFAULT_WINDOW_HOURS,
+    'Expected a positive integer.',
+  );
+}
 
-  const argIndex = argv.findIndex((arg) => arg === '--window-hours');
-  if (argIndex !== -1) {
-    return parseWindowHoursValue(argv[argIndex + 1]);
-  }
+export function parseConcurrencyArg(argv: string[]): number {
+  return parseRequiredPositiveIntArg(
+    argv,
+    '--concurrency',
+    DEFAULT_PHOENIX_EVAL_CONCURRENCY,
+    'Expected a positive integer.',
+  );
+}
 
-  return DEFAULT_WINDOW_HOURS;
+export function parseJudgeConcurrencyArg(argv: string[]): number {
+  return parseRequiredPositiveIntArg(
+    argv,
+    '--judge-concurrency',
+    DEFAULT_PHOENIX_JUDGE_CONCURRENCY,
+    'Expected a positive integer.',
+  );
+}
+
+export function parsePageSizeArg(argv: string[]): number {
+  return parseRequiredPositiveIntArg(
+    argv,
+    '--page-size',
+    DEFAULT_PHOENIX_PAGE_SIZE,
+    'Expected a positive integer.',
+  );
+}
+
+export function parseMaxRecordsArg(argv: string[]): number | undefined {
+  return parseOptionalPositiveIntArg(
+    argv,
+    '--max-records',
+    'Expected a positive integer.',
+  );
 }
 
 export function assertPhoenixEvalRunnable(
@@ -139,7 +214,7 @@ export function createPhoenixEvaluatorSuite(
     relevance: bindEvaluator<PhoenixEvalRecord>(
       createDocumentRelevanceEvaluator({
         model,
-        name: 'document_relevance',
+        name: PHOENIX_EVALUATOR_NAMES.relevance,
       }),
       {
         inputMapping: {
@@ -151,7 +226,7 @@ export function createPhoenixEvaluatorSuite(
     faithfulness: bindEvaluator<PhoenixEvalRecord>(
       createFaithfulnessEvaluator({
         model,
-        name: 'faithfulness',
+        name: PHOENIX_EVALUATOR_NAMES.faithfulness,
       }),
       {
         inputMapping: {
@@ -246,9 +321,29 @@ export function assertPhoenixEvalRecordsFound(
   }
 }
 
-export async function evaluatePhoenixRecords(
+export function buildPhoenixEvalExecutionPlan(
   records: PhoenixEvalRecord[],
+): PhoenixEvalExecutionPlan {
+  return {
+    matchedRecords: records.length,
+    skippedCompleteRecords: 0,
+    pendingRecords: records.length,
+    partialRecords: 0,
+    records: records.map((record) => ({
+      record,
+      pendingEvaluators: [...PHOENIX_EVALUATOR_KEYS],
+    })),
+  };
+}
+
+export async function evaluatePhoenixRecords(
+  preparedRecords: PhoenixPreparedEvalRecord[],
   evaluators: PhoenixEvaluatorSuite,
+  options?: {
+    concurrency?: number;
+    judgeConcurrency?: number;
+    onRecordComplete?: (progress: PhoenixEvalProgress) => void;
+  },
 ): Promise<PhoenixEvalRunSummary> {
   const perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate> = {
     relevance: createEmptyAggregate(),
@@ -256,44 +351,60 @@ export async function evaluatePhoenixRecords(
     hallucination: createEmptyAggregate(),
   };
 
-  const annotations: SpanAnnotation[] = [];
+  if (!preparedRecords.length) {
+    return {
+      totalRecords: 0,
+      perEvaluator,
+      annotations: [],
+    };
+  }
 
-  for (const record of records) {
-    annotations.push(
-      await evaluateRecordWithSingleEvaluator(record, 'relevance', evaluators.relevance, {
+  const requestedConcurrency = options?.concurrency ?? DEFAULT_PHOENIX_EVAL_CONCURRENCY;
+  const concurrency = Math.min(Math.max(1, requestedConcurrency), preparedRecords.length);
+  const judgeSemaphore = new AsyncSemaphore(
+    Math.max(1, options?.judgeConcurrency ?? DEFAULT_PHOENIX_JUDGE_CONCURRENCY),
+  );
+  const annotationGroups: SpanAnnotation[][] = new Array(preparedRecords.length);
+  let nextRecordIndex = 0;
+  let completedRecords = 0;
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (true) {
+      const recordIndex = nextRecordIndex;
+      nextRecordIndex += 1;
+
+      if (recordIndex >= preparedRecords.length) {
+        return;
+      }
+
+      annotationGroups[recordIndex] = await evaluateSingleRecord(
+        preparedRecords[recordIndex],
+        evaluators,
         perEvaluator,
-      }),
-    );
+        judgeSemaphore,
+      );
 
-    annotations.push(
-      await evaluateRecordWithSingleEvaluator(
-        record,
-        'faithfulness',
-        evaluators.faithfulness,
-        {
-          perEvaluator,
-          missingDataMessage: 'Missing raw SQL output for Phoenix faithfulness evaluation.',
-          requiresRawSql: true,
-        },
-      ),
-    );
+      completedRecords += 1;
+      options?.onRecordComplete?.({
+        completedRecords,
+        totalRecords: preparedRecords.length,
+      });
+    }
+  });
 
-    annotations.push(
-      await evaluateRecordWithSingleEvaluator(
-        record,
-        'hallucination',
-        evaluators.hallucination,
-        {
-          perEvaluator,
-          missingDataMessage: 'Missing raw SQL output for Phoenix hallucination evaluation.',
-          requiresRawSql: true,
-        },
-      ),
-    );
+  await Promise.all(workers);
+
+  const annotations: SpanAnnotation[] = [];
+  for (const group of annotationGroups) {
+    if (!group) {
+      continue;
+    }
+
+    annotations.push(...group);
   }
 
   return {
-    totalRecords: records.length,
+    totalRecords: preparedRecords.length,
     perEvaluator,
     annotations,
   };
@@ -306,11 +417,56 @@ function createDeprecatedHallucinationEvaluator(model: LanguageModel) {
   try {
     return createHallucinationEvaluator<PhoenixEvalRecord>({
       model,
-      name: 'hallucination',
+      name: PHOENIX_EVALUATOR_NAMES.hallucination,
     });
   } finally {
     console.warn = originalConsoleWarn;
   }
+}
+
+async function evaluateSingleRecord(
+  preparedRecord: PhoenixPreparedEvalRecord,
+  evaluators: PhoenixEvaluatorSuite,
+  perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate>,
+  judgeSemaphore: AsyncSemaphore,
+): Promise<SpanAnnotation[]> {
+  const annotations = await Promise.all(
+    preparedRecord.pendingEvaluators.map((evaluatorKey) =>
+      evaluateRecordWithSingleEvaluator(
+        preparedRecord.record,
+        evaluatorKey,
+        evaluators[evaluatorKey],
+        getEvaluatorExecutionOptions(evaluatorKey, perEvaluator),
+        judgeSemaphore,
+      ),
+    ),
+  );
+
+  return annotations;
+}
+
+function getEvaluatorExecutionOptions(
+  evaluatorKey: PhoenixEvaluatorKey,
+  perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate>,
+): {
+  perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate>;
+  missingDataMessage?: string;
+  requiresRawSql?: boolean;
+} {
+  if (evaluatorKey === 'relevance') {
+    return {
+      perEvaluator,
+    };
+  }
+
+  return {
+    perEvaluator,
+    missingDataMessage:
+      evaluatorKey === 'faithfulness'
+        ? 'Missing raw SQL output for Phoenix faithfulness evaluation.'
+        : 'Missing raw SQL output for Phoenix hallucination evaluation.',
+    requiresRawSql: true,
+  };
 }
 
 async function evaluateRecordWithSingleEvaluator(
@@ -322,6 +478,7 @@ async function evaluateRecordWithSingleEvaluator(
     missingDataMessage?: string;
     requiresRawSql?: boolean;
   },
+  judgeSemaphore: AsyncSemaphore,
 ): Promise<SpanAnnotation> {
   const aggregate = options.perEvaluator[evaluatorKey];
   aggregate.total += 1;
@@ -345,7 +502,9 @@ async function evaluateRecordWithSingleEvaluator(
   }
 
   try {
-    const result = await evaluator.evaluate(record);
+    const result = await retryPhoenixEvaluatorCall(() =>
+      runWithSemaphore(judgeSemaphore, () => evaluator.evaluate(record)),
+    );
     const status = getPhoenixEvalStatus(evaluatorKey, result);
     aggregate[status] += 1;
     return createResultAnnotation(record, evaluator, result, status);
@@ -403,6 +562,108 @@ function createErroredAnnotation(
   };
 }
 
+async function retryPhoenixEvaluatorCall<T>(
+  fn: () => Promise<T>,
+): Promise<T> {
+  let attempt = 0;
+
+  while (true) {
+    attempt += 1;
+
+    try {
+      return await fn();
+    } catch (error) {
+      if (attempt >= 3 || !shouldRetryPhoenixEvaluatorError(error)) {
+        throw error;
+      }
+
+      const retryDelayMs = RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)];
+      await sleep(retryDelayMs + Math.floor(Math.random() * 100));
+    }
+  }
+}
+
+function shouldRetryPhoenixEvaluatorError(error: unknown): boolean {
+  const statusCode = extractErrorStatusCode(error);
+  if (
+    statusCode !== undefined &&
+    (statusCode === 408 || statusCode === 429 || statusCode >= 500)
+  ) {
+    return true;
+  }
+
+  const code = extractErrorCode(error);
+  if (code && TRANSIENT_ERROR_CODES.has(code)) {
+    return true;
+  }
+
+  const message = extractErrorMessage(error)?.toLowerCase();
+  if (!message) {
+    return false;
+  }
+
+  return (
+    message.includes('rate limit') ||
+    message.includes('timed out') ||
+    message.includes('timeout') ||
+    message.includes('connection reset') ||
+    message.includes('socket hang up') ||
+    message.includes('temporarily unavailable')
+  );
+}
+
+function extractErrorStatusCode(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+
+  const record = error as Record<string, unknown>;
+  const directStatus =
+    toNumber(record.status) ??
+    toNumber(record.statusCode) ??
+    toNumber(record.status_code);
+  if (directStatus !== undefined) {
+    return directStatus;
+  }
+
+  const response = record.response;
+  if (response && typeof response === 'object') {
+    const responseRecord = response as Record<string, unknown>;
+    return (
+      toNumber(responseRecord.status) ??
+      toNumber(responseRecord.statusCode) ??
+      toNumber(responseRecord.status_code)
+    );
+  }
+
+  return undefined;
+}
+
+function extractErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+
+  return toTrimmedString((error as Record<string, unknown>).code)?.toUpperCase();
+}
+
+function extractErrorMessage(error: unknown): string | undefined {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  if (typeof error === 'string') {
+    return error;
+  }
+
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+
+  const record = error as Record<string, unknown>;
+  return toTrimmedString(record.message);
+}
+
 function getPhoenixEvalStatus(
   evaluatorKey: PhoenixEvaluatorKey,
   result: EvaluationResult,
@@ -422,15 +683,86 @@ function createEmptyAggregate(): PhoenixEvaluatorAggregate {
   };
 }
 
-function parseWindowHoursValue(value: string | undefined): number {
+class AsyncSemaphore {
+  private available: number;
+
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(permits: number) {
+    this.available = permits;
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.available > 0) {
+      this.available -= 1;
+      return () => this.release();
+    }
+
+    await new Promise<void>((resolve) => {
+      this.waiters.push(resolve);
+    });
+
+    return () => this.release();
+  }
+
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) {
+      next();
+      return;
+    }
+
+    this.available += 1;
+  }
+}
+
+async function runWithSemaphore<T>(
+  semaphore: AsyncSemaphore,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const release = await semaphore.acquire();
+
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+function parseWindowHoursValue(value: string | undefined, argName: string, message: string): number {
   const parsedValue = Number(value);
   if (!Number.isInteger(parsedValue) || parsedValue <= 0) {
-    throw new Error(
-      `Invalid --window-hours value "${value ?? ''}". Expected a positive integer.`,
-    );
+    throw new Error(`Invalid ${argName} value "${value ?? ''}". ${message}`);
   }
 
   return parsedValue;
+}
+
+function parseRequiredPositiveIntArg(
+  argv: string[],
+  argName: string,
+  defaultValue: number,
+  message: string,
+): number {
+  return parseOptionalPositiveIntArg(argv, argName, message) ?? defaultValue;
+}
+
+function parseOptionalPositiveIntArg(
+  argv: string[],
+  argName: string,
+  message: string,
+): number | undefined {
+  const inlineArg = argv.find((arg) => arg.startsWith(`${argName}=`));
+  if (inlineArg) {
+    return parseWindowHoursValue(inlineArg.split('=')[1], argName, message);
+  }
+
+  const argIndex = argv.findIndex((arg) => arg === argName);
+  if (argIndex !== -1) {
+    return parseWindowHoursValue(argv[argIndex + 1], argName, message);
+  }
+
+  return undefined;
 }
 
 function otlpAttributesToRecord(
@@ -515,4 +847,21 @@ function toBoolean(value: unknown): boolean | undefined {
   }
 
   return undefined;
+}
+
+function toNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === 'string') {
+    const parsedValue = Number(value);
+    return Number.isFinite(parsedValue) ? parsedValue : undefined;
+  }
+
+  return undefined;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
