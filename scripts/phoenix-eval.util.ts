@@ -60,6 +60,7 @@ const TRANSIENT_ERROR_CODES = new Set([
   'UND_ERR_SOCKET',
 ]);
 type SpanAnnotation = LogSpanAnnotationsParams['spanAnnotations'][number];
+const PHOENIX_EVAL_MISSING_EXPLANATION = 'No explanation returned.';
 
 export interface PhoenixEvalWindow {
   startTime: Date;
@@ -104,6 +105,19 @@ export interface PhoenixEvalExecutionPlan {
   pendingRecords: number;
   partialRecords: number;
   records: PhoenixPreparedEvalRecord[];
+}
+
+export interface PhoenixEvalPromptIssue {
+  evaluatorName: string;
+  status: Exclude<PhoenixEvalStatus, 'passed'>;
+  label?: string;
+  explanation: string;
+}
+
+export interface PhoenixEvalPromptFailure {
+  spanId: string;
+  prompt: string;
+  issues: PhoenixEvalPromptIssue[];
 }
 
 type PhoenixOtlpAnyValue = {
@@ -410,6 +424,69 @@ export async function evaluatePhoenixRecords(
   };
 }
 
+export function buildPhoenixEvalPromptFailures(
+  preparedRecords: PhoenixPreparedEvalRecord[],
+  annotations: LogSpanAnnotationsParams['spanAnnotations'],
+): PhoenixEvalPromptFailure[] {
+  const issuesBySpanId = new Map<string, PhoenixEvalPromptIssue[]>();
+
+  for (const annotation of annotations) {
+    const spanId = toTrimmedString(annotation.spanId);
+    const issue = extractPhoenixEvalPromptIssue(annotation);
+    if (!spanId || !issue) {
+      continue;
+    }
+
+    const existingIssues = issuesBySpanId.get(spanId);
+    if (existingIssues) {
+      existingIssues.push(issue);
+      continue;
+    }
+
+    issuesBySpanId.set(spanId, [issue]);
+  }
+
+  return preparedRecords.flatMap(({ record }) => {
+    const issues = issuesBySpanId.get(record.spanId);
+    if (!issues?.length) {
+      return [];
+    }
+
+    return [
+      {
+        spanId: record.spanId,
+        prompt: record.requestText,
+        issues,
+      },
+    ];
+  });
+}
+
+export function formatPhoenixEvalPromptFailures(
+  failures: PhoenixEvalPromptFailure[],
+): string {
+  if (!failures.length) {
+    return '';
+  }
+
+  const lines = ['Failed prompts:'];
+
+  failures.forEach((failure, index) => {
+    const promptLines = failure.prompt.split('\n');
+    lines.push(`${index + 1}. Prompt: ${promptLines[0] ?? ''}`);
+
+    for (const promptLine of promptLines.slice(1)) {
+      lines.push(`   ${promptLine}`);
+    }
+
+    for (const issue of failure.issues) {
+      lines.push(`   - ${formatPhoenixEvalPromptIssue(issue)}`);
+    }
+  });
+
+  return lines.join('\n');
+}
+
 function createDeprecatedHallucinationEvaluator(model: LanguageModel) {
   const originalConsoleWarn = console.warn;
   console.warn = () => undefined;
@@ -560,6 +637,49 @@ function createErroredAnnotation(
       model: record.model,
     },
   };
+}
+
+function extractPhoenixEvalPromptIssue(
+  annotation: SpanAnnotation,
+): PhoenixEvalPromptIssue | null {
+  const status = getPhoenixEvalAnnotationStatus(annotation);
+  if (!status || status === 'passed') {
+    return null;
+  }
+
+  return {
+    evaluatorName: toTrimmedString(annotation.name) ?? 'unknown_evaluator',
+    status,
+    label: toTrimmedString(annotation.label),
+    explanation:
+      toTrimmedString(annotation.explanation) ?? PHOENIX_EVAL_MISSING_EXPLANATION,
+  };
+}
+
+function getPhoenixEvalAnnotationStatus(
+  annotation: SpanAnnotation,
+): PhoenixEvalStatus | undefined {
+  const metadata = annotation.metadata;
+  if (metadata && typeof metadata === 'object') {
+    const status = toTrimmedString((metadata as Record<string, unknown>).status)?.toLowerCase();
+    if (status === 'passed' || status === 'failed' || status === 'errored') {
+      return status;
+    }
+  }
+
+  const label = toTrimmedString(annotation.label)?.toLowerCase();
+  return label === 'errored' ? 'errored' : undefined;
+}
+
+function formatPhoenixEvalPromptIssue(issue: PhoenixEvalPromptIssue): string {
+  const statusLabel =
+    issue.status === 'failed'
+      ? issue.label
+        ? `[failed: ${issue.label}]`
+        : '[failed]'
+      : '[errored]';
+
+  return `${issue.evaluatorName} ${statusLabel}: ${issue.explanation}`;
 }
 
 async function retryPhoenixEvaluatorCall<T>(

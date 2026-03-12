@@ -10,12 +10,14 @@ import {
 import {
   assertPhoenixEvalRecordsFound,
   buildPhoenixEvalExecutionPlan,
+  buildPhoenixEvalPromptFailures,
   createPhoenixEvaluatorSuite,
   DEFAULT_PHOENIX_EVAL_CONCURRENCY,
   DEFAULT_PHOENIX_JUDGE_CONCURRENCY,
   DEFAULT_PHOENIX_PAGE_SIZE,
   evaluatePhoenixRecords,
   extractPhoenixEvalRecord,
+  formatPhoenixEvalPromptFailures,
   parseConcurrencyArg,
   parseJudgeConcurrencyArg,
   parseMaxRecordsArg,
@@ -297,6 +299,137 @@ describe('phoenix-eval util', () => {
     ]);
   });
 
+  it('groups non-passing annotations back to prompts in record order', () => {
+    const failures = buildPhoenixEvalPromptFailures(
+      [
+        createPreparedEvalRecord('span-1', 'SELECT 1', ['relevance'], 'Repeated prompt'),
+        createPreparedEvalRecord(
+          'span-2',
+          'SELECT 2',
+          ['relevance', 'faithfulness'],
+          'Repeated prompt',
+        ),
+        createPreparedEvalRecord('span-3', undefined, ['hallucination'], 'Different prompt'),
+      ],
+      [
+        buildSpanAnnotation(
+          'span-2',
+          PHOENIX_EVALUATOR_NAMES.relevance,
+          'irrelevant',
+          'failed',
+          'Selected schema context misses the requested tables.',
+        ),
+        buildSpanAnnotation(
+          'span-1',
+          PHOENIX_EVALUATOR_NAMES.relevance,
+          'relevant',
+          'passed',
+          'Schema context is relevant.',
+        ),
+        buildSpanAnnotation(
+          'span-3',
+          PHOENIX_EVALUATOR_NAMES.hallucination,
+          'errored',
+          undefined,
+          'Missing raw SQL output for Phoenix hallucination evaluation.',
+        ),
+        buildSpanAnnotation(
+          'span-2',
+          PHOENIX_EVALUATOR_NAMES.faithfulness,
+          'faithful',
+          'passed',
+          'Faithful SQL.',
+        ),
+      ],
+    );
+
+    expect(failures).toEqual([
+      {
+        spanId: 'span-2',
+        prompt: 'Repeated prompt',
+        issues: [
+          {
+            evaluatorName: PHOENIX_EVALUATOR_NAMES.relevance,
+            status: 'failed',
+            label: 'irrelevant',
+            explanation: 'Selected schema context misses the requested tables.',
+          },
+        ],
+      },
+      {
+        spanId: 'span-3',
+        prompt: 'Different prompt',
+        issues: [
+          {
+            evaluatorName: PHOENIX_EVALUATOR_NAMES.hallucination,
+            status: 'errored',
+            label: 'errored',
+            explanation: 'Missing raw SQL output for Phoenix hallucination evaluation.',
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('formats failed prompt output with multiple issues and explanation fallback', () => {
+    const failures = buildPhoenixEvalPromptFailures(
+      [
+        createPreparedEvalRecord(
+          'span-7',
+          'SELECT 7',
+          ['faithfulness', 'hallucination'],
+          'Prompt line 1\nPrompt line 2',
+        ),
+      ],
+      [
+        buildSpanAnnotation(
+          'span-7',
+          PHOENIX_EVALUATOR_NAMES.faithfulness,
+          'unfaithful',
+          'failed',
+          'SQL omitted the requested date filter.',
+        ),
+        buildSpanAnnotation(
+          'span-7',
+          PHOENIX_EVALUATOR_NAMES.hallucination,
+          'errored',
+          undefined,
+          '   ',
+        ),
+      ],
+    );
+
+    expect(failures).toEqual([
+      {
+        spanId: 'span-7',
+        prompt: 'Prompt line 1\nPrompt line 2',
+        issues: [
+          {
+            evaluatorName: PHOENIX_EVALUATOR_NAMES.faithfulness,
+            status: 'failed',
+            label: 'unfaithful',
+            explanation: 'SQL omitted the requested date filter.',
+          },
+          {
+            evaluatorName: PHOENIX_EVALUATOR_NAMES.hallucination,
+            status: 'errored',
+            label: 'errored',
+            explanation: 'No explanation returned.',
+          },
+        ],
+      },
+    ]);
+    expect(formatPhoenixEvalPromptFailures(failures)).toBe(
+      [
+        'Failed prompts:',
+        '1. Prompt: Prompt line 1',
+        '   Prompt line 2',
+        '   - faithfulness [failed: unfaithful]: SQL omitted the requested date filter.',
+        '   - hallucination [errored]: No explanation returned.',
+      ].join('\n'),
+    );
+  });
+
   it('retries transient evaluator failures and eventually succeeds', async () => {
     const relevanceEvaluator = {
       name: PHOENIX_EVALUATOR_NAMES.relevance,
@@ -431,11 +564,15 @@ function buildOtlpAttributes(attributes: Record<string, string | boolean>) {
   }));
 }
 
-function createEvalRecord(spanId: string, rawSql?: string): PhoenixEvalRecord {
+function createEvalRecord(
+  spanId: string,
+  rawSql?: string,
+  prompt = 'Report title: Join report\nUser question: Show joined rows',
+): PhoenixEvalRecord {
   return {
     traceId: `trace-${spanId}`,
     spanId,
-    requestText: 'Report title: Join report\nUser question: Show joined rows',
+    requestText: prompt,
     schemaContextText:
       'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
     rawSql,
@@ -450,10 +587,33 @@ function createPreparedEvalRecord(
   spanId: string,
   rawSql: string | undefined,
   pendingEvaluators: PhoenixPreparedEvalRecord['pendingEvaluators'],
+  prompt?: string,
 ): PhoenixPreparedEvalRecord {
   return {
-    record: createEvalRecord(spanId, rawSql),
+    record: createEvalRecord(spanId, rawSql, prompt),
     pendingEvaluators,
+  };
+}
+
+function buildSpanAnnotation(
+  spanId: string,
+  name: string,
+  label: string,
+  status?: 'passed' | 'failed' | 'errored',
+  explanation?: string,
+) {
+  return {
+    spanId,
+    name,
+    identifier: name,
+    annotatorKind: 'LLM' as const,
+    label,
+    explanation,
+    metadata: status
+      ? {
+          status,
+        }
+      : undefined,
   };
 }
 

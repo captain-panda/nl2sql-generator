@@ -13,11 +13,13 @@ import {
 import {
   assertPhoenixEvalRecordsFound,
   buildPhoenixEvalExecutionPlan,
+  buildPhoenixEvalPromptFailures,
   collectPhoenixEvalRecords,
   createPhoenixEvaluatorSuite,
   createPhoenixEvalWindow,
   DEFAULT_PHOENIX_PAGE_SIZE,
   evaluatePhoenixRecords,
+  formatPhoenixEvalPromptFailures,
   parseConcurrencyArg,
   parseJudgeConcurrencyArg,
   parseMaxRecordsArg,
@@ -113,6 +115,12 @@ async function main(): Promise<void> {
   printAggregate('document_relevance', summary.perEvaluator.relevance);
   printAggregate('faithfulness', summary.perEvaluator.faithfulness);
   printAggregate('hallucination', summary.perEvaluator.hallucination);
+  const failedPromptReport = formatPhoenixEvalPromptFailures(
+    buildPhoenixEvalPromptFailures(recordsToEvaluate, summary.annotations),
+  );
+  if (failedPromptReport) {
+    console.log(failedPromptReport);
+  }
   console.log(`Fetch spans time: ${formatDuration(fetchSpansElapsedMs)}`);
   console.log(`Evaluation time: ${formatDuration(evaluationElapsedMs)}`);
   console.log(`Upload time: ${formatDuration(uploadElapsedMs)}`);
