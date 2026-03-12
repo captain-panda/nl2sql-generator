@@ -1,0 +1,592 @@
+[
+  {
+    "id": "world_1_easy_01",
+    "prompt": "What are the five most populous countries?",
+    "sql": "SELECT name, population\nFROM world_1.country\nORDER BY population DESC NULLS LAST\nLIMIT 5;",
+    "difficulty": "easy",
+    "tables_used": [
+      "world_1.country"
+    ],
+    "columns_used": [
+      "world_1.country.name",
+      "world_1.country.population"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "world_1_easy_02",
+    "prompt": "Which countries in Asia have a population greater than 200,000,000?",
+    "sql": "SELECT name, population\nFROM world_1.country\nWHERE continent = 'Asia'\n  AND population > 200000000\nORDER BY population DESC NULLS LAST;",
+    "difficulty": "easy",
+    "tables_used": [
+      "world_1.country"
+    ],
+    "columns_used": [
+      "world_1.country.name",
+      "world_1.country.continent",
+      "world_1.country.population"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "world_1_medium_03",
+    "prompt": "Show the country name and capital city for the three most populous countries.",
+    "sql": "SELECT co.name AS country_name,\n       cap.name AS capital_city\nFROM world_1.country AS co\nJOIN world_1.city AS cap\n  ON cap.id = co.capital\nORDER BY co.population DESC NULLS LAST\nLIMIT 3;",
+    "difficulty": "medium",
+    "tables_used": [
+      "world_1.country",
+      "world_1.city"
+    ],
+    "columns_used": [
+      "world_1.country.name",
+      "world_1.country.capital",
+      "world_1.country.population",
+      "world_1.city.id",
+      "world_1.city.name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "world_1_easy_04",
+    "prompt": "How many countries do not have an independence year listed?",
+    "sql": "SELECT COUNT(*) AS country_count\nFROM world_1.country\nWHERE indepyear IS NULL;",
+    "difficulty": "easy",
+    "tables_used": [
+      "world_1.country"
+    ],
+    "columns_used": [
+      "world_1.country.indepyear"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "world_1_medium_05",
+    "prompt": "Which official languages are used in more than ten countries?",
+    "sql": "SELECT language,\n       COUNT(*) AS country_count\nFROM world_1.countrylanguage\nWHERE isofficial = 'T'\nGROUP BY language\nHAVING COUNT(*) > 10\nORDER BY country_count DESC,\n         language;",
+    "difficulty": "medium",
+    "tables_used": [
+      "world_1.countrylanguage"
+    ],
+    "columns_used": [
+      "world_1.countrylanguage.language",
+      "world_1.countrylanguage.isofficial",
+      "world_1.countrylanguage.countrycode"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "world_1_hard_06",
+    "prompt": "Which city is the most populous city in India?",
+    "sql": "SELECT ci.name AS city_name,\n       ci.population\nFROM world_1.city AS ci\nJOIN world_1.country AS co\n  ON co.code = ci.countrycode\nWHERE co.name = 'India'\n  AND ci.population = (\n    SELECT MAX(ci2.population)\n    FROM world_1.city AS ci2\n    JOIN world_1.country AS co2\n      ON co2.code = ci2.countrycode\n    WHERE co2.name = 'India'\n  );",
+    "difficulty": "hard",
+    "tables_used": [
+      "world_1.city",
+      "world_1.country"
+    ],
+    "columns_used": [
+      "world_1.city.name",
+      "world_1.city.population",
+      "world_1.city.countrycode",
+      "world_1.country.code",
+      "world_1.country.name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_easy_01",
+    "prompt": "List the customers from Brazil ordered by last name.",
+    "sql": "SELECT firstname,\n       lastname,\n       city\nFROM chinook_1.customer\nWHERE country = 'Brazil'\nORDER BY lastname,\n         firstname;",
+    "difficulty": "easy",
+    "tables_used": [
+      "chinook_1.customer"
+    ],
+    "columns_used": [
+      "chinook_1.customer.firstname",
+      "chinook_1.customer.lastname",
+      "chinook_1.customer.city",
+      "chinook_1.customer.country"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_easy_02",
+    "prompt": "How many customers do not have a company name?",
+    "sql": "SELECT COUNT(*) AS customer_count\nFROM chinook_1.customer\nWHERE company IS NULL;",
+    "difficulty": "easy",
+    "tables_used": [
+      "chinook_1.customer"
+    ],
+    "columns_used": [
+      "chinook_1.customer.company"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_medium_03",
+    "prompt": "Which customer has spent the most money in total?",
+    "sql": "SELECT c.firstname,\n       c.lastname,\n       ROUND(SUM(i.total), 2) AS total_spent\nFROM chinook_1.customer AS c\nJOIN chinook_1.invoice AS i\n  ON i.customerid = c.customerid\nGROUP BY c.customerid,\n         c.firstname,\n         c.lastname\nORDER BY SUM(i.total) DESC,\n         c.lastname,\n         c.firstname\nLIMIT 1;",
+    "difficulty": "medium",
+    "tables_used": [
+      "chinook_1.customer",
+      "chinook_1.invoice"
+    ],
+    "columns_used": [
+      "chinook_1.customer.customerid",
+      "chinook_1.customer.firstname",
+      "chinook_1.customer.lastname",
+      "chinook_1.invoice.customerid",
+      "chinook_1.invoice.total"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_medium_04",
+    "prompt": "Which countries appear on more than twenty invoices?",
+    "sql": "SELECT billingcountry,\n       COUNT(*) AS invoice_count\nFROM chinook_1.invoice\nGROUP BY billingcountry\nHAVING COUNT(*) > 20\nORDER BY invoice_count DESC,\n         billingcountry;",
+    "difficulty": "medium",
+    "tables_used": [
+      "chinook_1.invoice"
+    ],
+    "columns_used": [
+      "chinook_1.invoice.billingcountry"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_hard_05",
+    "prompt": "What are the three best selling genres by number of purchased tracks?",
+    "sql": "SELECT g.name AS genre_name,\n       COUNT(*) AS purchased_track_count\nFROM chinook_1.invoiceline AS il\nJOIN chinook_1.track AS t\n  ON t.trackid = il.trackid\nJOIN chinook_1.genre AS g\n  ON g.genreid = t.genreid\nGROUP BY g.genreid,\n         g.name\nORDER BY purchased_track_count DESC,\n         genre_name\nLIMIT 3;",
+    "difficulty": "hard",
+    "tables_used": [
+      "chinook_1.invoiceline",
+      "chinook_1.track",
+      "chinook_1.genre"
+    ],
+    "columns_used": [
+      "chinook_1.invoiceline.trackid",
+      "chinook_1.track.trackid",
+      "chinook_1.track.genreid",
+      "chinook_1.genre.genreid",
+      "chinook_1.genre.name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_hard_06",
+    "prompt": "Which five tracks are longer than the average track length?",
+    "sql": "SELECT t.name AS track_name,\n       t.milliseconds\nFROM chinook_1.track AS t\nWHERE t.milliseconds > (\n  SELECT AVG(milliseconds)\n  FROM chinook_1.track\n)\nORDER BY t.milliseconds DESC,\n         t.name\nLIMIT 5;",
+    "difficulty": "hard",
+    "tables_used": [
+      "chinook_1.track"
+    ],
+    "columns_used": [
+      "chinook_1.track.name",
+      "chinook_1.track.milliseconds"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "chinook_1_medium_07",
+    "prompt": "Who reports directly to Andrew Adams?",
+    "sql": "SELECT e.firstname,\n       e.lastname,\n       e.title\nFROM chinook_1.employee AS e\nJOIN chinook_1.employee AS m\n  ON e.reportsto = m.employeeid\nWHERE m.firstname = 'Andrew'\n  AND m.lastname = 'Adams'\nORDER BY e.lastname,\n         e.firstname;",
+    "difficulty": "medium",
+    "tables_used": [
+      "chinook_1.employee"
+    ],
+    "columns_used": [
+      "chinook_1.employee.firstname",
+      "chinook_1.employee.lastname",
+      "chinook_1.employee.title",
+      "chinook_1.employee.reportsto",
+      "chinook_1.employee.employeeid"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "college_2_easy_01",
+    "prompt": "What are the five highest paid instructors?",
+    "sql": "SELECT name,\n       salary\nFROM college_2.instructor\nORDER BY salary DESC NULLS LAST,\n         name\nLIMIT 5;",
+    "difficulty": "easy",
+    "tables_used": [
+      "college_2.instructor"
+    ],
+    "columns_used": [
+      "college_2.instructor.name",
+      "college_2.instructor.salary"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "college_2_easy_02",
+    "prompt": "Which course titles contain the word History?",
+    "sql": "SELECT DISTINCT title\nFROM college_2.course\nWHERE title ILIKE '%History%'\nORDER BY title;",
+    "difficulty": "easy",
+    "tables_used": [
+      "college_2.course"
+    ],
+    "columns_used": [
+      "college_2.course.title"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "college_2_medium_03",
+    "prompt": "Which departments have more than 100 students?",
+    "sql": "SELECT dept_name,\n       COUNT(*) AS student_count\nFROM college_2.student\nGROUP BY dept_name\nHAVING COUNT(*) > 100\nORDER BY student_count DESC,\n         dept_name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "college_2.student"
+    ],
+    "columns_used": [
+      "college_2.student.dept_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "college_2_medium_04",
+    "prompt": "Which instructors taught classes in Fall 2010?",
+    "sql": "SELECT DISTINCT i.name\nFROM college_2.teaches AS te\nJOIN college_2.instructor AS i\n  ON i.id = te.id\nWHERE te.semester = 'Fall'\n  AND te.year = 2010\nORDER BY i.name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "college_2.teaches",
+      "college_2.instructor"
+    ],
+    "columns_used": [
+      "college_2.teaches.id",
+      "college_2.teaches.semester",
+      "college_2.teaches.year",
+      "college_2.instructor.id",
+      "college_2.instructor.name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "college_2_hard_05",
+    "prompt": "Which course was taken by the largest number of students?",
+    "sql": "WITH course_counts AS (\n  SELECT c.course_id,\n         c.title,\n         COUNT(*) AS student_count\n  FROM college_2.takes AS t\n  JOIN college_2.course AS c\n    ON c.course_id = t.course_id\n  GROUP BY c.course_id,\n           c.title\n)\nSELECT title,\n       student_count\nFROM course_counts\nWHERE student_count = (\n  SELECT MAX(student_count)\n  FROM course_counts\n)\nORDER BY title;",
+    "difficulty": "hard",
+    "tables_used": [
+      "college_2.takes",
+      "college_2.course"
+    ],
+    "columns_used": [
+      "college_2.takes.course_id",
+      "college_2.course.course_id",
+      "college_2.course.title"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "college_2_medium_06",
+    "prompt": "Which departments have an average instructor salary above 90,000?",
+    "sql": "SELECT dept_name,\n       ROUND(AVG(salary), 2) AS average_salary\nFROM college_2.instructor\nGROUP BY dept_name\nHAVING AVG(salary) > 90000\nORDER BY average_salary DESC,\n         dept_name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "college_2.instructor"
+    ],
+    "columns_used": [
+      "college_2.instructor.dept_name",
+      "college_2.instructor.salary"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "student_transcripts_tracking_easy_01",
+    "prompt": "How many students use the same address for both their current and permanent address?",
+    "sql": "SELECT COUNT(*) AS student_count\nFROM student_transcripts_tracking.students\nWHERE current_address_id = permanent_address_id;",
+    "difficulty": "easy",
+    "tables_used": [
+      "student_transcripts_tracking.students"
+    ],
+    "columns_used": [
+      "student_transcripts_tracking.students.current_address_id",
+      "student_transcripts_tracking.students.permanent_address_id"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "student_transcripts_tracking_medium_02",
+    "prompt": "Which students currently live in Kentucky?",
+    "sql": "SELECT s.first_name,\n       s.last_name\nFROM student_transcripts_tracking.students AS s\nJOIN student_transcripts_tracking.addresses AS a\n  ON a.address_id = s.current_address_id\nWHERE a.state_province_county = 'Kentucky'\nORDER BY s.last_name,\n         s.first_name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "student_transcripts_tracking.students",
+      "student_transcripts_tracking.addresses"
+    ],
+    "columns_used": [
+      "student_transcripts_tracking.students.first_name",
+      "student_transcripts_tracking.students.last_name",
+      "student_transcripts_tracking.students.current_address_id",
+      "student_transcripts_tracking.addresses.address_id",
+      "student_transcripts_tracking.addresses.state_province_county"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "student_transcripts_tracking_hard_03",
+    "prompt": "Which department has the largest number of degree programs?",
+    "sql": "WITH program_counts AS (\n  SELECT d.department_name,\n         COUNT(*) AS program_count\n  FROM student_transcripts_tracking.degree_programs AS dp\n  JOIN student_transcripts_tracking.departments AS d\n    ON d.department_id = dp.department_id\n  GROUP BY d.department_id,\n           d.department_name\n)\nSELECT department_name,\n       program_count\nFROM program_counts\nWHERE program_count = (\n  SELECT MAX(program_count)\n  FROM program_counts\n)\nORDER BY department_name;",
+    "difficulty": "hard",
+    "tables_used": [
+      "student_transcripts_tracking.degree_programs",
+      "student_transcripts_tracking.departments"
+    ],
+    "columns_used": [
+      "student_transcripts_tracking.degree_programs.department_id",
+      "student_transcripts_tracking.departments.department_id",
+      "student_transcripts_tracking.departments.department_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "student_transcripts_tracking_easy_04",
+    "prompt": "How many transcripts were issued after January 1, 2000?",
+    "sql": "SELECT COUNT(*) AS transcript_count\nFROM student_transcripts_tracking.transcripts\nWHERE transcript_date > TIMESTAMP '2000-01-01';",
+    "difficulty": "easy",
+    "tables_used": [
+      "student_transcripts_tracking.transcripts"
+    ],
+    "columns_used": [
+      "student_transcripts_tracking.transcripts.transcript_date"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "student_transcripts_tracking_medium_05",
+    "prompt": "Which students have more than one enrolment?",
+    "sql": "SELECT s.first_name,\n       s.last_name,\n       COUNT(*) AS enrolment_count\nFROM student_transcripts_tracking.student_enrolment AS se\nJOIN student_transcripts_tracking.students AS s\n  ON s.student_id = se.student_id\nGROUP BY s.student_id,\n         s.first_name,\n         s.last_name\nHAVING COUNT(*) > 1\nORDER BY enrolment_count DESC,\n         s.last_name,\n         s.first_name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "student_transcripts_tracking.student_enrolment",
+      "student_transcripts_tracking.students"
+    ],
+    "columns_used": [
+      "student_transcripts_tracking.student_enrolment.student_id",
+      "student_transcripts_tracking.students.student_id",
+      "student_transcripts_tracking.students.first_name",
+      "student_transcripts_tracking.students.last_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "student_transcripts_tracking_hard_06",
+    "prompt": "Which students have enrolled in degree programs from the history department?",
+    "sql": "SELECT DISTINCT s.first_name,\n       s.last_name\nFROM student_transcripts_tracking.student_enrolment AS se\nJOIN student_transcripts_tracking.students AS s\n  ON s.student_id = se.student_id\nJOIN student_transcripts_tracking.degree_programs AS dp\n  ON dp.degree_program_id = se.degree_program_id\nJOIN student_transcripts_tracking.departments AS d\n  ON d.department_id = dp.department_id\nWHERE d.department_name = 'history'\nORDER BY s.last_name,\n         s.first_name;",
+    "difficulty": "hard",
+    "tables_used": [
+      "student_transcripts_tracking.student_enrolment",
+      "student_transcripts_tracking.students",
+      "student_transcripts_tracking.degree_programs",
+      "student_transcripts_tracking.departments"
+    ],
+    "columns_used": [
+      "student_transcripts_tracking.student_enrolment.student_id",
+      "student_transcripts_tracking.student_enrolment.degree_program_id",
+      "student_transcripts_tracking.students.student_id",
+      "student_transcripts_tracking.students.first_name",
+      "student_transcripts_tracking.students.last_name",
+      "student_transcripts_tracking.degree_programs.degree_program_id",
+      "student_transcripts_tracking.degree_programs.department_id",
+      "student_transcripts_tracking.departments.department_id",
+      "student_transcripts_tracking.departments.department_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "hr_1_easy_01",
+    "prompt": "What are the five highest paid employees?",
+    "sql": "SELECT first_name,\n       last_name,\n       salary\nFROM hr_1.employees\nORDER BY salary DESC,\n         last_name,\n         first_name\nLIMIT 5;",
+    "difficulty": "easy",
+    "tables_used": [
+      "hr_1.employees"
+    ],
+    "columns_used": [
+      "hr_1.employees.first_name",
+      "hr_1.employees.last_name",
+      "hr_1.employees.salary"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "hr_1_medium_02",
+    "prompt": "Which departments do not have any employees?",
+    "sql": "SELECT d.department_name\nFROM hr_1.departments AS d\nLEFT JOIN hr_1.employees AS e\n  ON e.department_id = d.department_id\nGROUP BY d.department_id,\n         d.department_name\nHAVING COUNT(e.employee_id) = 0\nORDER BY d.department_name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "hr_1.departments",
+      "hr_1.employees"
+    ],
+    "columns_used": [
+      "hr_1.departments.department_id",
+      "hr_1.departments.department_name",
+      "hr_1.employees.department_id",
+      "hr_1.employees.employee_id"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "hr_1_hard_03",
+    "prompt": "Which employees earn more than the average salary of their own department?",
+    "sql": "SELECT e.first_name,\n       e.last_name,\n       d.department_name,\n       e.salary\nFROM hr_1.employees AS e\nJOIN hr_1.departments AS d\n  ON d.department_id = e.department_id\nWHERE e.salary > (\n  SELECT AVG(e2.salary)\n  FROM hr_1.employees AS e2\n  WHERE e2.department_id = e.department_id\n)\nORDER BY d.department_name,\n         e.salary DESC,\n         e.last_name,\n         e.first_name;",
+    "difficulty": "hard",
+    "tables_used": [
+      "hr_1.employees",
+      "hr_1.departments"
+    ],
+    "columns_used": [
+      "hr_1.employees.first_name",
+      "hr_1.employees.last_name",
+      "hr_1.employees.salary",
+      "hr_1.employees.department_id",
+      "hr_1.departments.department_id",
+      "hr_1.departments.department_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "hr_1_medium_04",
+    "prompt": "How many departments are located in the Americas region?",
+    "sql": "SELECT COUNT(*) AS department_count\nFROM hr_1.departments AS d\nJOIN hr_1.locations AS l\n  ON l.location_id = d.location_id\nJOIN hr_1.countries AS c\n  ON c.country_id = l.country_id\nJOIN hr_1.regions AS r\n  ON r.region_id = c.region_id\nWHERE TRIM(r.region_name) = 'Americas';",
+    "difficulty": "medium",
+    "tables_used": [
+      "hr_1.departments",
+      "hr_1.locations",
+      "hr_1.countries",
+      "hr_1.regions"
+    ],
+    "columns_used": [
+      "hr_1.departments.location_id",
+      "hr_1.locations.location_id",
+      "hr_1.locations.country_id",
+      "hr_1.countries.country_id",
+      "hr_1.countries.region_id",
+      "hr_1.regions.region_id",
+      "hr_1.regions.region_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "hr_1_easy_05",
+    "prompt": "What are the lowest and highest salaries in the Sales department?",
+    "sql": "SELECT MIN(e.salary) AS lowest_salary,\n       MAX(e.salary) AS highest_salary\nFROM hr_1.employees AS e\nJOIN hr_1.departments AS d\n  ON d.department_id = e.department_id\nWHERE d.department_name = 'Sales';",
+    "difficulty": "easy",
+    "tables_used": [
+      "hr_1.employees",
+      "hr_1.departments"
+    ],
+    "columns_used": [
+      "hr_1.employees.salary",
+      "hr_1.employees.department_id",
+      "hr_1.departments.department_id",
+      "hr_1.departments.department_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "driving_school_easy_01",
+    "prompt": "Which customers have an outstanding amount greater than 9,000?",
+    "sql": "SELECT first_name,\n       last_name,\n       amount_outstanding\nFROM driving_school.customers\nWHERE amount_outstanding > 9000\nORDER BY amount_outstanding DESC,\n         last_name,\n         first_name;",
+    "difficulty": "easy",
+    "tables_used": [
+      "driving_school.customers"
+    ],
+    "columns_used": [
+      "driving_school.customers.first_name",
+      "driving_school.customers.last_name",
+      "driving_school.customers.amount_outstanding"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "driving_school_easy_02",
+    "prompt": "How many lessons were completed and how many were cancelled?",
+    "sql": "SELECT lesson_status_code,\n       COUNT(*) AS lesson_count\nFROM driving_school.lessons\nGROUP BY lesson_status_code\nORDER BY lesson_count DESC,\n         lesson_status_code;",
+    "difficulty": "easy",
+    "tables_used": [
+      "driving_school.lessons"
+    ],
+    "columns_used": [
+      "driving_school.lessons.lesson_status_code"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "driving_school_medium_03",
+    "prompt": "Which customers have never made a payment?",
+    "sql": "SELECT c.first_name,\n       c.last_name\nFROM driving_school.customers AS c\nLEFT JOIN driving_school.customer_payments AS p\n  ON p.customer_id = c.customer_id\nWHERE p.customer_id IS NULL\nORDER BY c.last_name,\n         c.first_name;",
+    "difficulty": "medium",
+    "tables_used": [
+      "driving_school.customers",
+      "driving_school.customer_payments"
+    ],
+    "columns_used": [
+      "driving_school.customers.customer_id",
+      "driving_school.customers.first_name",
+      "driving_school.customers.last_name",
+      "driving_school.customer_payments.customer_id"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "driving_school_hard_04",
+    "prompt": "Which instructors handled the highest number of lessons?",
+    "sql": "WITH lesson_counts AS (\n  SELECT staff_id,\n         COUNT(*) AS lesson_count\n  FROM driving_school.lessons\n  GROUP BY staff_id\n)\nSELECT s.first_name,\n       s.last_name,\n       lc.lesson_count\nFROM lesson_counts AS lc\nJOIN driving_school.staff AS s\n  ON s.staff_id = lc.staff_id\nWHERE lc.lesson_count = (\n  SELECT MAX(lesson_count)\n  FROM lesson_counts\n)\nORDER BY s.last_name,\n         s.first_name;",
+    "difficulty": "hard",
+    "tables_used": [
+      "driving_school.lessons",
+      "driving_school.staff"
+    ],
+    "columns_used": [
+      "driving_school.lessons.staff_id",
+      "driving_school.staff.staff_id",
+      "driving_school.staff.first_name",
+      "driving_school.staff.last_name"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "driving_school_medium_05",
+    "prompt": "Which vehicle type brought in the most lesson revenue?",
+    "sql": "SELECT v.vehicle_details,\n       ROUND(SUM(l.price)::numeric, 2) AS total_revenue\nFROM driving_school.lessons AS l\nJOIN driving_school.vehicles AS v\n  ON v.vehicle_id = l.vehicle_id\nGROUP BY v.vehicle_id,\n         v.vehicle_details\nORDER BY total_revenue DESC,\n         v.vehicle_details\nLIMIT 1;",
+    "difficulty": "medium",
+    "tables_used": [
+      "driving_school.lessons",
+      "driving_school.vehicles"
+    ],
+    "columns_used": [
+      "driving_school.lessons.vehicle_id",
+      "driving_school.lessons.price",
+      "driving_school.vehicles.vehicle_id",
+      "driving_school.vehicles.vehicle_details"
+    ],
+    "execution_valid": true
+  },
+  {
+    "id": "driving_school_hard_06",
+    "prompt": "Show the customer name, instructor name, and lesson date for completed truck lessons.",
+    "sql": "SELECT c.first_name AS customer_first_name,\n       c.last_name AS customer_last_name,\n       s.first_name AS instructor_first_name,\n       s.last_name AS instructor_last_name,\n       l.lesson_date\nFROM driving_school.lessons AS l\nJOIN driving_school.customers AS c\n  ON c.customer_id = l.customer_id\nJOIN driving_school.staff AS s\n  ON s.staff_id = l.staff_id\nJOIN driving_school.vehicles AS v\n  ON v.vehicle_id = l.vehicle_id\nWHERE l.lesson_status_code = 'Completed'\n  AND v.vehicle_details = 'Truck'\nORDER BY l.lesson_date,\n         c.last_name,\n         c.first_name;",
+    "difficulty": "hard",
+    "tables_used": [
+      "driving_school.lessons",
+      "driving_school.customers",
+      "driving_school.staff",
+      "driving_school.vehicles"
+    ],
+    "columns_used": [
+      "driving_school.lessons.customer_id",
+      "driving_school.lessons.staff_id",
+      "driving_school.lessons.vehicle_id",
+      "driving_school.lessons.lesson_status_code",
+      "driving_school.lessons.lesson_date",
+      "driving_school.customers.customer_id",
+      "driving_school.customers.first_name",
+      "driving_school.customers.last_name",
+      "driving_school.staff.staff_id",
+      "driving_school.staff.first_name",
+      "driving_school.staff.last_name",
+      "driving_school.vehicles.vehicle_id",
+      "driving_school.vehicles.vehicle_details"
+    ],
+    "execution_valid": true
+  }
+]
