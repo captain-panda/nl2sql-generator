@@ -39,12 +39,12 @@ describe('phoenix-eval util', () => {
     expect((evaluators.faithfulness as any).inputMapping).toEqual({
       input: 'requestText',
       context: 'schemaContextText',
-      output: 'rawSql',
+      output: 'normalizedSql',
     });
     expect((evaluators.hallucination as any).inputMapping).toEqual({
       input: 'requestText',
       context: 'schemaContextText',
-      output: 'rawSql',
+      output: 'normalizedSql',
     });
   });
 
@@ -62,11 +62,11 @@ describe('phoenix-eval util', () => {
         [PHOENIX_EVAL_ATTRIBUTE_KEYS.promptVersion]: 'agent_sql_v1',
         [PHOENIX_EVAL_ATTRIBUTE_KEYS.gitSha]: 'abc123',
         [PHOENIX_EVAL_ATTRIBUTE_KEYS.model]: 'gpt-4.1-mini',
-        [PHOENIX_EVAL_ATTRIBUTE_KEYS.requestText]:
-          'Report title: Join report\nUser question: Show joined rows',
+        [PHOENIX_EVAL_ATTRIBUTE_KEYS.requestText]: 'Show joined rows',
         [PHOENIX_EVAL_ATTRIBUTE_KEYS.schemaContextText]:
           'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
         [PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]: 'SELECT 1',
+        [PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql]: 'SELECT 1;',
         [PHOENIX_EVAL_ATTRIBUTE_KEYS.success]: true,
       }),
     });
@@ -74,10 +74,11 @@ describe('phoenix-eval util', () => {
     expect(record).toEqual({
       traceId: 'trace-123',
       spanId: 'span-123',
-      requestText: 'Report title: Join report\nUser question: Show joined rows',
+      requestText: 'Show joined rows',
       schemaContextText:
         'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
       rawSql: 'SELECT 1',
+      normalizedSql: 'SELECT 1;',
       app: 'nl2sql-report-generator',
       route: 'v1_reports',
       promptVersion: 'agent_sql_v1',
@@ -87,7 +88,7 @@ describe('phoenix-eval util', () => {
     });
   });
 
-  it('marks faithfulness and hallucination as errored when raw sql is missing', async () => {
+  it('marks faithfulness and hallucination as errored when normalized sql is missing', async () => {
     const summary = await evaluatePhoenixRecords(
       [
         createPreparedEvalRecord('span-1', undefined, [
@@ -331,7 +332,7 @@ describe('phoenix-eval util', () => {
           PHOENIX_EVALUATOR_NAMES.hallucination,
           'errored',
           undefined,
-          'Missing raw SQL output for Phoenix hallucination evaluation.',
+          'Missing normalized SQL output for Phoenix hallucination evaluation.',
         ),
         buildSpanAnnotation(
           'span-2',
@@ -364,7 +365,7 @@ describe('phoenix-eval util', () => {
             evaluatorName: PHOENIX_EVALUATOR_NAMES.hallucination,
             status: 'errored',
             label: 'errored',
-            explanation: 'Missing raw SQL output for Phoenix hallucination evaluation.',
+            explanation: 'Missing normalized SQL output for Phoenix hallucination evaluation.',
           },
         ],
       },
@@ -566,8 +567,9 @@ function buildOtlpAttributes(attributes: Record<string, string | boolean>) {
 
 function createEvalRecord(
   spanId: string,
-  rawSql?: string,
-  prompt = 'Report title: Join report\nUser question: Show joined rows',
+  normalizedSql?: string,
+  prompt = 'Show joined rows',
+  rawSql = normalizedSql,
 ): PhoenixEvalRecord {
   return {
     traceId: `trace-${spanId}`,
@@ -576,6 +578,7 @@ function createEvalRecord(
     schemaContextText:
       'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.',
     rawSql,
+    normalizedSql,
     app: 'nl2sql-report-generator',
     route: 'v1_reports',
     promptVersion: 'agent_sql_v1',
@@ -585,12 +588,12 @@ function createEvalRecord(
 
 function createPreparedEvalRecord(
   spanId: string,
-  rawSql: string | undefined,
+  normalizedSql: string | undefined,
   pendingEvaluators: PhoenixPreparedEvalRecord['pendingEvaluators'],
   prompt?: string,
 ): PhoenixPreparedEvalRecord {
   return {
-    record: createEvalRecord(spanId, rawSql, prompt),
+    record: createEvalRecord(spanId, normalizedSql, prompt),
     pendingEvaluators,
   };
 }

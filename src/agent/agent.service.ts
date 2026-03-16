@@ -1,18 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { SpanStatusCode, trace } from '@arizeai/phoenix-otel';
 import OpenAI from 'openai';
 import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 
 import { EnvService } from '@common/config/env';
 import { ERROR_CODES } from '@common/constants';
-import {
-  PHOENIX_EVAL_SPAN_NAME,
-  buildPhoenixEvalRequestText,
-  buildPhoenixEvalSchemaContextText,
-  buildPhoenixEvalSpanAttributes,
-  createBasePhoenixEvalRecord,
-} from '@common/evals/phoenix-eval';
 import {
   AgentSqlOutput,
   SchemaCheckConstraint,
@@ -47,7 +39,6 @@ const DATE_AND_TIME_COLUMN_TYPES = new Set([
   'timestamp with time zone',
   'timestamptz',
 ]);
-const phoenixTracer = trace.getTracer('nl2sql-report-generator');
 
 interface GenerateSqlInput {
   prompt: string;
@@ -140,27 +131,6 @@ export class AgentService {
       `Report title: ${input.title ?? 'Untitled report'}`,
       `User question: ${input.prompt}`,
     ].join('\n');
-    const requestText = buildPhoenixEvalRequestText(input.prompt);
-    const schemaContextText = buildPhoenixEvalSchemaContextText({
-      availableTables: input.availableTables,
-      schemaSummaries: input.schemaSummaries,
-    });
-    const phoenixEvalRecord = createBasePhoenixEvalRecord(
-      {
-        promptVersion: this.envService.config.OPENAI_PROMPT_VERSION,
-        model: this.envService.config.OPENAI_MODEL,
-        gitSha: process.env.GIT_SHA,
-      },
-      requestText,
-      schemaContextText,
-      {
-        reportTitle: input.title,
-        selectedSchemas: Array.from(
-          new Set(input.availableTables.map((table) => table.schemaName)),
-        ).sort((left, right) => left.localeCompare(right)),
-        selectedTableCount: input.availableTables.length,
-      },
-    );
 
     const systemPrompt = [
       'You are a PostgreSQL SQL generator.',
@@ -215,123 +185,76 @@ export class AgentService {
       'Generate SQL and a short summary sentence for the report.',
     ].join('\n');
 
-    return phoenixTracer.startActiveSpan(PHOENIX_EVAL_SPAN_NAME, async (span) => {
-      span.setAttributes(buildPhoenixEvalSpanAttributes(phoenixEvalRecord));
+    try {
+      const initialOutput = await this.requestAgentOutput(systemPrompt, userPrompt);
 
-      let latestRawSql: string | undefined;
-      let latestSummary: string | undefined;
+      const initialViolations = this.sqlConstraintCheckService.checkSql(
+        initialOutput.sql,
+        input.foreignKeys,
+        input.availableTables,
+      );
 
-      const updatePhoenixSpan = (attributes?: {
-        rawSql?: string;
-        summary?: string;
-        success?: boolean;
-        errorMessage?: string;
-      }) => {
-        span.setAttributes(
-          buildPhoenixEvalSpanAttributes({
-            ...phoenixEvalRecord,
-            rawSql: attributes?.rawSql ?? latestRawSql,
-            summary: attributes?.summary ?? latestSummary,
-            success: attributes?.success,
-            errorMessage: attributes?.errorMessage,
-          }),
+      if (!initialViolations.length) {
+        this.logger.debug(
+          `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=false retryResolved=true sqlLength=${initialOutput.sql.length}`,
         );
-      };
+        return initialOutput;
+      }
 
-      const captureOutput = (output: AgentSqlOutput) => {
-        latestRawSql = output.sql;
-        latestSummary = output.summary;
-        updatePhoenixSpan();
-      };
+      const initialViolationCodes = this.getViolationCodes(initialViolations);
+      this.logger.warn(
+        `Deterministic constraint checks failed on initial SQL. retryTriggered=true constraintViolationCodes=${initialViolationCodes.join(',')} violations=${this.renderViolationMessages(initialViolations)}`,
+      );
 
-      try {
-        const initialOutput = await this.requestAgentOutput(systemPrompt, userPrompt);
-        captureOutput(initialOutput);
+      const retryPrompt = [
+        userPrompt,
+        'The previous SQL failed deterministic constraint checks.',
+        'Violations:',
+        ...initialViolations.map(
+          (violation, index) => `${index + 1}. [${violation.code}] ${violation.message}`,
+        ),
+        'Regenerate SQL that fixes every violation while preserving the report intent.',
+      ].join('\n');
 
-        const initialViolations = this.sqlConstraintCheckService.checkSql(
-          initialOutput.sql,
+      let retryOutput = initialOutput;
+      let retryViolations = initialViolations;
+
+      for (let attempt = 1; attempt <= MAX_CONSTRAINT_RETRY_ATTEMPTS; attempt += 1) {
+        retryOutput = await this.requestAgentOutput(systemPrompt, retryPrompt);
+
+        retryViolations = this.sqlConstraintCheckService.checkSql(
+          retryOutput.sql,
           input.foreignKeys,
           input.availableTables,
         );
 
-        if (!initialViolations.length) {
-          updatePhoenixSpan({ success: true });
-          span.setStatus({ code: SpanStatusCode.OK });
+        if (!retryViolations.length) {
           this.logger.debug(
-            `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=false retryResolved=true sqlLength=${initialOutput.sql.length}`,
+            `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=true retryResolved=true retryAttempt=${attempt} sqlLength=${retryOutput.sql.length}`,
           );
-          return initialOutput;
+          return retryOutput;
         }
-
-        const initialViolationCodes = this.getViolationCodes(initialViolations);
-        this.logger.warn(
-          `Deterministic constraint checks failed on initial SQL. retryTriggered=true constraintViolationCodes=${initialViolationCodes.join(',')} violations=${this.renderViolationMessages(initialViolations)}`,
-        );
-
-        const retryPrompt = [
-          userPrompt,
-          'The previous SQL failed deterministic constraint checks.',
-          'Violations:',
-          ...initialViolations.map(
-            (violation, index) => `${index + 1}. [${violation.code}] ${violation.message}`,
-          ),
-          'Regenerate SQL that fixes every violation while preserving the report intent.',
-        ].join('\n');
-
-        let retryOutput = initialOutput;
-        let retryViolations = initialViolations;
-
-        for (let attempt = 1; attempt <= MAX_CONSTRAINT_RETRY_ATTEMPTS; attempt += 1) {
-          retryOutput = await this.requestAgentOutput(systemPrompt, retryPrompt);
-          captureOutput(retryOutput);
-
-          retryViolations = this.sqlConstraintCheckService.checkSql(
-            retryOutput.sql,
-            input.foreignKeys,
-            input.availableTables,
-          );
-
-          if (!retryViolations.length) {
-            updatePhoenixSpan({ success: true });
-            span.setStatus({ code: SpanStatusCode.OK });
-            this.logger.debug(
-              `SQL generation completed. durationMs=${Date.now() - startMs} retryTriggered=true retryResolved=true retryAttempt=${attempt} sqlLength=${retryOutput.sql.length}`,
-            );
-            return retryOutput;
-          }
-        }
-
-        const retryViolationCodes = this.getViolationCodes(retryViolations);
-        this.logger.warn(
-          `Deterministic constraint checks still failing after retry. retryTriggered=true retryResolved=false constraintViolationCodes=${retryViolationCodes.join(',')} violations=${this.renderViolationMessages(retryViolations)}`,
-        );
-        throw new Error(
-          `${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:${JSON.stringify(retryViolations)}`,
-        );
-      } catch (error) {
-        const message = getErrorMessage(error);
-        updatePhoenixSpan({
-          success: false,
-          errorMessage: message,
-        });
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          message,
-        });
-
-        if (message.startsWith(`${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:`)) {
-          throw error;
-        }
-
-        this.logger.error(
-          `SQL generation failed. durationMs=${Date.now() - startMs} reason=${message}`,
-          error instanceof Error ? error.stack : undefined,
-        );
-        throw new Error(`Failed to generate SQL: ${message}`);
-      } finally {
-        span.end();
       }
-    });
+
+      const retryViolationCodes = this.getViolationCodes(retryViolations);
+      this.logger.warn(
+        `Deterministic constraint checks still failing after retry. retryTriggered=true retryResolved=false constraintViolationCodes=${retryViolationCodes.join(',')} violations=${this.renderViolationMessages(retryViolations)}`,
+      );
+      throw new Error(
+        `${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:${JSON.stringify(retryViolations)}`,
+      );
+    } catch (error) {
+      const message = getErrorMessage(error);
+      if (message.startsWith(`${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:`)) {
+        throw error;
+      }
+
+      this.logger.error(
+        `SQL generation failed. durationMs=${Date.now() - startMs} reason=${message}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new Error(`Failed to generate SQL: ${message}`);
+    }
   }
 
   private buildCompactConstraintContext(

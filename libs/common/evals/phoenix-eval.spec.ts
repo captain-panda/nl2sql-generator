@@ -91,6 +91,7 @@ describe('phoenix eval helpers', () => {
       buildPhoenixEvalSpanAttributes({
         ...record,
         rawSql: 'SELECT 1',
+        normalizedSql: 'SELECT 1;',
         summary: 'Health check query.',
         success: true,
       }),
@@ -108,6 +109,7 @@ describe('phoenix eval helpers', () => {
       [PHOENIX_EVAL_ATTRIBUTE_KEYS.schemaContextText]:
         'Selected schema summaries:\n- spider_meta: Spider benchmark metadata.\nSelected tables:\n- spider_meta.child\n  Description: Child rows.\n  Columns: parent_id: integer',
       [PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]: 'SELECT 1',
+      [PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql]: 'SELECT 1;',
       [PHOENIX_EVAL_ATTRIBUTE_KEYS.summary]: 'Health check query.',
       [PHOENIX_EVAL_ATTRIBUTE_KEYS.success]: true,
     });

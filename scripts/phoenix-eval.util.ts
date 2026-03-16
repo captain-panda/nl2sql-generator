@@ -246,7 +246,7 @@ export function createPhoenixEvaluatorSuite(
         inputMapping: {
           input: 'requestText',
           context: 'schemaContextText',
-          output: 'rawSql',
+          output: 'normalizedSql',
         },
       },
     ),
@@ -256,7 +256,7 @@ export function createPhoenixEvaluatorSuite(
         inputMapping: {
           input: 'requestText',
           context: 'schemaContextText',
-          output: 'rawSql',
+          output: 'normalizedSql',
         },
       },
     ),
@@ -306,6 +306,7 @@ export function extractPhoenixEvalRecord(
     schemaContextText:
       toTrimmedString(attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.schemaContextText]) ?? '',
     rawSql: toTrimmedString(attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]),
+    normalizedSql: toTrimmedString(attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql]),
     app,
     route,
     promptVersion: extractedPromptVersion,
@@ -528,7 +529,7 @@ function getEvaluatorExecutionOptions(
 ): {
   perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate>;
   missingDataMessage?: string;
-  requiresRawSql?: boolean;
+  requiresNormalizedSql?: boolean;
 } {
   if (evaluatorKey === 'relevance') {
     return {
@@ -540,9 +541,9 @@ function getEvaluatorExecutionOptions(
     perEvaluator,
     missingDataMessage:
       evaluatorKey === 'faithfulness'
-        ? 'Missing raw SQL output for Phoenix faithfulness evaluation.'
-        : 'Missing raw SQL output for Phoenix hallucination evaluation.',
-    requiresRawSql: true,
+        ? 'Missing normalized SQL output for Phoenix faithfulness evaluation.'
+        : 'Missing normalized SQL output for Phoenix hallucination evaluation.',
+    requiresNormalizedSql: true,
   };
 }
 
@@ -553,7 +554,7 @@ async function evaluateRecordWithSingleEvaluator(
   options: {
     perEvaluator: Record<PhoenixEvaluatorKey, PhoenixEvaluatorAggregate>;
     missingDataMessage?: string;
-    requiresRawSql?: boolean;
+    requiresNormalizedSql?: boolean;
   },
   judgeSemaphore: AsyncSemaphore,
 ): Promise<SpanAnnotation> {
@@ -569,12 +570,12 @@ async function evaluateRecordWithSingleEvaluator(
     );
   }
 
-  if (options.requiresRawSql && !record.rawSql) {
+  if (options.requiresNormalizedSql && !record.normalizedSql) {
     aggregate.errored += 1;
     return createErroredAnnotation(
       record,
       evaluator,
-      options.missingDataMessage ?? 'Missing raw SQL output for Phoenix evaluation.',
+      options.missingDataMessage ?? 'Missing normalized SQL output for Phoenix evaluation.',
     );
   }
 

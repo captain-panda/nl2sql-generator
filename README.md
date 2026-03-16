@@ -108,13 +108,14 @@ npm run evals:phoenix:run -- --window-hours=24
   - `--max-records=25` caps the run for quick smoke checks
 - The runner reevaluates every matched Phoenix span in the selected time window on each run.
 - The app traces one dedicated SQL-generation span per request and stores:
-  - `requestText` as report title plus user question
+  - `requestText` as the user prompt only
   - `schemaContextText` as schema summaries plus selected tables/descriptions/columns
   - `rawSql` as the direct model SQL before SQL guard normalization
+  - `normalizedSql` as the final SQL after SQL guard normalization
 - The Phoenix runner applies three pre-built evaluators:
   - document relevance for request vs selected schema context
-  - faithfulness for request + schema context vs raw SQL
-  - hallucination as an additional informational signal
+  - faithfulness for request + schema context vs normalized SQL
+  - hallucination as an additional informational signal on normalized SQL
 - Results are written back to Phoenix as span annotations.
 - This workflow measures retrieval relevance and SQL grounding signals. It is not a direct replacement for the OpenAI monitor’s request-to-SQL pass/fail judge.
 

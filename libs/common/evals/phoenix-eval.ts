@@ -19,6 +19,7 @@ export const PHOENIX_EVAL_ATTRIBUTE_KEYS = {
   requestText: 'phoenix.eval.request_text',
   schemaContextText: 'phoenix.eval.schema_context_text',
   rawSql: 'phoenix.eval.raw_sql',
+  normalizedSql: 'phoenix.eval.normalized_sql',
   summary: 'phoenix.eval.summary',
   success: 'phoenix.eval.success',
   errorMessage: 'phoenix.eval.error_message',
@@ -42,6 +43,7 @@ export interface PhoenixEvalSpanPayload {
   requestText: string;
   schemaContextText: string;
   rawSql?: string;
+  normalizedSql?: string;
   success?: boolean;
   summary?: string;
   errorMessage?: string;
@@ -53,6 +55,7 @@ export type PhoenixEvalRecord = Record<string, unknown> & {
   requestText: string;
   schemaContextText: string;
   rawSql?: string;
+  normalizedSql?: string;
   app: string;
   route: string;
   promptVersion: string;
@@ -161,6 +164,10 @@ export function buildPhoenixEvalSpanAttributes(
 
   if (record.rawSql) {
     attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql] = record.rawSql;
+  }
+
+  if (record.normalizedSql) {
+    attributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql] = record.normalizedSql;
   }
 
   if (record.summary) {
