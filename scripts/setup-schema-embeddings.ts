@@ -93,7 +93,7 @@ export function buildTruncateSchemaEmbeddingsSpawnConfig(
       '-v',
       'ON_ERROR_STOP=1',
       '-c',
-      'TRUNCATE TABLE public.report_schema_embeddings',
+      'TRUNCATE TABLE public.report_context_embeddings',
     ],
     env: {
       ...parentEnv,
@@ -160,7 +160,7 @@ export async function setupSchemaEmbeddings(): Promise<void> {
     await setupSchemaEmbeddingsWithEnv(scriptEnv);
   } catch (error) {
     logger.error(
-      `Schema embedding setup failed: ${(error as Error).message}`,
+      `Context embedding setup failed: ${(error as Error).message}`,
       error instanceof Error ? error.stack : undefined,
     );
     process.exitCode = 1;
@@ -193,29 +193,29 @@ export async function setupSchemaEmbeddingsWithEnv(
   const availability = await checkVectorAvailability(scriptEnv);
 
   activeLogger.log(
-    `Provisioning schema embeddings on ${scriptEnv.parsedEnv.PG_HOST}:${scriptEnv.parsedEnv.PG_PORT}/${scriptEnv.parsedEnv.PG_DATABASE}. runtimeUser=${scriptEnv.runtimeUser} embeddingUser=${scriptEnv.effectiveEmbeddingUser} dedicatedEmbeddingCredential=${scriptEnv.usesDedicatedEmbeddingCredential} pgvectorVersion=${availability.defaultVersion}`,
+    `Provisioning context embeddings on ${scriptEnv.parsedEnv.PG_HOST}:${scriptEnv.parsedEnv.PG_PORT}/${scriptEnv.parsedEnv.PG_DATABASE}. runtimeUser=${scriptEnv.runtimeUser} embeddingUser=${scriptEnv.effectiveEmbeddingUser} dedicatedEmbeddingCredential=${scriptEnv.usesDedicatedEmbeddingCredential} pgvectorVersion=${availability.defaultVersion}`,
   );
 
-  activeLogger.log('Provisioning schema embedding infrastructure.');
+  activeLogger.log('Provisioning context embedding infrastructure.');
   await runConfiguredPsql(provisioningConfig);
-  activeLogger.log('Schema embedding objects provisioned successfully.');
+  activeLogger.log('Context embedding objects provisioned successfully.');
 
-  activeLogger.log('Clearing existing schema embedding rows.');
+  activeLogger.log('Clearing existing context embedding rows.');
   await runConfiguredPsql(truncateConfig);
-  activeLogger.log('Existing schema embedding rows cleared successfully.');
+  activeLogger.log('Existing context embedding rows cleared successfully.');
 
-  activeLogger.log('Rebuilding schema embeddings.');
+  activeLogger.log('Rebuilding context embeddings.');
   try {
     await refreshEmbeddings(scriptEnv);
   } catch (error) {
     activeLogger.error(
-      'Schema embedding rebuild failed after existing rows were cleared. The embedding table may now be empty. Rerun npm run setup:schemas or npm run refresh:schemas to repopulate embeddings.',
+      'Context embedding rebuild failed after existing rows were cleared. The embedding table may now be empty. Rerun npm run setup:schemas or npm run refresh:schemas to repopulate embeddings.',
       error instanceof Error ? error.stack : undefined,
     );
     throw error;
   }
 
-  activeLogger.log('Schema embedding setup completed successfully.');
+  activeLogger.log('Context embedding setup completed successfully.');
 }
 
 async function runPsql(

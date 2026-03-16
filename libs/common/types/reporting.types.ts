@@ -68,6 +68,31 @@ export interface SchemaSummary {
   summary: string;
 }
 
+export interface SummaryCatalog {
+  schemas: Record<string, string>;
+  tables: Record<string, string>;
+}
+
+export interface SummaryCatalogSchemaEntry {
+  schemaName: string;
+  summary: string;
+}
+
+export interface SummaryCatalogTableEntry {
+  tableFqn: string;
+  description: string;
+}
+
+export type EmbeddedContextItemType = 'schema' | 'table';
+
+export interface EmbeddedContextItem {
+  itemType: EmbeddedContextItemType;
+  itemKey: string;
+  schemaName: string;
+  description: string;
+  metadataHash: string;
+}
+
 export interface SchemaContextGraph {
   tables: SchemaContextTable[];
   primaryKeys: SchemaPrimaryKey[];

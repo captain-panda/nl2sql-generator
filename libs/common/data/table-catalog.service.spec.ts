@@ -1,6 +1,68 @@
 import { TableCatalogService } from './table-catalog.service';
 
 describe('TableCatalogService', () => {
+  it('excludes internal embedding tables from the allowed graph used by setup and refresh flows', async () => {
+    const envService = {
+      allowedReportTableSchemas: ['public'],
+    };
+
+    const query = jest.fn().mockImplementation((sql: string) => {
+      if (sql.includes('FROM information_schema.tables AS t')) {
+        return Promise.resolve({
+          rows: [
+            {
+              table_schema: 'public',
+              table_name: 'report_context_embeddings',
+              column_name: 'item_key',
+              data_type: 'text',
+              udt_name: 'text',
+              is_nullable: 'NO',
+              column_default: null,
+            },
+            {
+              table_schema: 'public',
+              table_name: 'report_schema_embeddings',
+              column_name: 'schema_name',
+              data_type: 'text',
+              udt_name: 'text',
+              is_nullable: 'NO',
+              column_default: null,
+            },
+            {
+              table_schema: 'public',
+              table_name: 'customer',
+              column_name: 'id',
+              data_type: 'integer',
+              udt_name: 'int4',
+              is_nullable: 'NO',
+              column_default: null,
+            },
+          ],
+        });
+      }
+
+      if (sql.includes("con.contype IN ('p', 'f', 'u', 'c', 'x')")) {
+        return Promise.resolve({ rows: [] });
+      }
+
+      return Promise.resolve({ rows: [] });
+    });
+
+    const service = new TableCatalogService(envService as never, { query } as never);
+    const graph = await service.getAllowedSchemaGraph({ forceRefresh: true });
+
+    expect(graph.tables).toEqual([
+      {
+        tableFqn: 'public.customer',
+        schemaName: 'public',
+        tableName: 'customer',
+        description: '',
+        columns: ['id'],
+        columnTypes: { id: 'integer' },
+      },
+    ]);
+  });
+
   it('loads full schema graph from metadata and caches results', async () => {
     const envService = {
       allowedReportTableSchemas: ['*'],
@@ -192,7 +254,7 @@ describe('TableCatalogService', () => {
         tableFqn: 'academic.author',
         schemaName: 'academic',
         tableName: 'author',
-        description: 'Table academic.author with columns: aid:integer, name:text.',
+        description: '',
         columns: ['aid', 'name'],
         columnTypes: { aid: 'integer', name: 'text' },
       },
@@ -200,8 +262,7 @@ describe('TableCatalogService', () => {
         tableFqn: 'academic.book',
         schemaName: 'academic',
         tableName: 'book',
-        description:
-          'Table academic.book with columns: book_id:integer, author_id:integer, price:numeric.',
+        description: '',
         columns: ['book_id', 'author_id', 'price'],
         columnTypes: { book_id: 'integer', author_id: 'integer', price: 'numeric' },
       },
@@ -345,7 +406,7 @@ describe('TableCatalogService', () => {
         tableFqn: 'public.customer',
         schemaName: 'public',
         tableName: 'customer',
-        description: 'Table public.customer with columns: id:integer, "partnerId":uuid.',
+        description: '',
         columns: ['id', 'partnerId'],
         columnTypes: { id: 'integer', partnerId: 'uuid' },
       },
@@ -689,8 +750,7 @@ describe('TableCatalogService', () => {
         tableFqn: 'public.repayment',
         schemaName: 'public',
         tableName: 'repayment',
-        description:
-          'Table public.repayment with columns: id:uuid, status:text, "collectionType":repayment_collection_type. Categorical value hints: "collectionType"=[AUTO_DEBIT | NACH], status=[COLLECTION_FAILED | PRESENTATION_PENDING].',
+        description: '',
         columns: ['id', 'status', 'collectionType'],
         columnTypes: {
           id: 'uuid',

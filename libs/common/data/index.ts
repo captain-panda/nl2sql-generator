@@ -1,4 +1,6 @@
+export * from './context-embedding.util';
 export * from './postgres.service';
-export * from './schema-descriptor.util';
 export * from './schema-context.service';
+export * from './summary-catalog.service';
+export * from './summary-catalog.util';
 export * from './table-catalog.service';

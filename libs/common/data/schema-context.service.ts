@@ -2,47 +2,58 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import OpenAI from 'openai';
 
 import { EnvService } from '@common/config/env';
-import { FALLBACK_SCHEMA_DESCRIPTION } from '@common/constants';
-import { SchemaContextGraph, SchemaContextTable } from '@common/types';
+import {
+  EmbeddedContextItem,
+  EmbeddedContextItemType,
+  SchemaContextGraph,
+  SchemaContextTable,
+} from '@common/types';
 import { toPgVectorLiteral } from '@common/utils';
 
+import { buildEmbeddedContextItems } from './context-embedding.util';
 import { PostgresService } from './postgres.service';
+import { SummaryCatalogService } from './summary-catalog.service';
 import {
-  buildSchemaDescriptors,
-  buildSchemaSummaries,
+  applyTableDescriptionsFromCatalog,
+  buildSchemaSummariesFromCatalog,
   getSchemaNamesFromTables,
-  SchemaDescriptor,
-} from './schema-descriptor.util';
+} from './summary-catalog.util';
 import { TableCatalogService } from './table-catalog.service';
 
-interface SchemaEmbeddingRow {
+interface ContextEmbeddingRow {
+  item_key: string;
   schema_name: string;
-  description: string | null;
 }
 
 interface ExistingEmbeddingMetadataRow {
-  schema_name: string;
+  item_type: EmbeddedContextItemType;
+  item_key: string;
   metadata_hash: string;
 }
 
-interface SchemaEmbeddingResult {
+interface ContextEmbeddingAvailabilityRow {
+  item_type: EmbeddedContextItemType;
+  item_count: string;
+}
+
+interface ContextEmbeddingResult {
   vector: number[];
   description: string;
 }
 
 const SCHEMA_SELECTION_TOP_K = 2;
-const SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS = 60_000;
-const SCHEMA_EMBEDDINGS_TABLE_FQN = 'public.report_schema_embeddings';
-const SCHEMA_EMBEDDING_BATCH_SIZE = 32;
-const MIN_SCHEMA_EMBEDDING_DESCRIPTION_LENGTH = 512;
-const SCHEMA_EMBEDDING_TRUNCATION_FACTOR = 0.75;
+const CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS = 60_000;
+const CONTEXT_EMBEDDINGS_TABLE_FQN = 'public.report_context_embeddings';
+const CONTEXT_EMBEDDING_BATCH_SIZE = 32;
+const MIN_CONTEXT_EMBEDDING_DESCRIPTION_LENGTH = 512;
+const CONTEXT_EMBEDDING_TRUNCATION_FACTOR = 0.75;
 
 @Injectable()
 export class SchemaContextService implements OnModuleInit {
   private readonly logger = new Logger(SchemaContextService.name);
   private readonly openai: OpenAI;
   private bootstrapPromise: Promise<void> | null = null;
-  private schemaEmbeddingAvailabilityCache:
+  private contextEmbeddingAvailabilityCache:
     | { value: boolean; expiresAtMs: number }
     | null = null;
 
@@ -50,6 +61,7 @@ export class SchemaContextService implements OnModuleInit {
     private readonly envService: EnvService,
     private readonly postgresService: PostgresService,
     private readonly tableCatalogService: TableCatalogService,
+    private readonly summaryCatalogService: SummaryCatalogService,
   ) {
     this.openai = new OpenAI({ apiKey: this.envService.config.OPENAI_API_KEY });
   }
@@ -61,7 +73,7 @@ export class SchemaContextService implements OnModuleInit {
     }
 
     this.logger.log(
-      'Schema embedding bootstrap mode is manual. Skipping startup embedding refresh.',
+      'Schema embedding bootstrap mode is manual. Skipping startup curated context embedding refresh.',
     );
   }
 
@@ -71,7 +83,19 @@ export class SchemaContextService implements OnModuleInit {
   }
 
   async getAllowedSchemaGraph(): Promise<SchemaContextGraph> {
-    return this.tableCatalogService.getAllowedSchemaGraph();
+    const graph = await this.tableCatalogService.getAllowedSchemaGraph();
+    if (!graph.tables.length) {
+      return graph;
+    }
+
+    const catalog = this.summaryCatalogService.getValidatedCatalog(graph.tables);
+    const tables = applyTableDescriptionsFromCatalog(graph.tables, catalog);
+
+    return {
+      ...graph,
+      tables,
+      schemaSummaries: buildSchemaSummariesFromCatalog(tables, catalog),
+    };
   }
 
   async getContextForPrompt(prompt: string): Promise<SchemaContextGraph> {
@@ -82,24 +106,25 @@ export class SchemaContextService implements OnModuleInit {
       return this.buildEmptyGraph();
     }
 
-    const schemasByTable = this.groupTablesBySchema(allowedGraph.tables);
-    const allSchemas = Array.from(schemasByTable.keys()).sort();
-
-    let selectedSchemas: string[] = allSchemas;
+    let tables = allowedGraph.tables;
     if (prompt.trim()) {
-      selectedSchemas = await this.getSchemasForPrompt(prompt, allSchemas);
-      if (!selectedSchemas.length) {
-        selectedSchemas = allSchemas;
+      const retrievedTables = await this.getRetrievedTablesForPrompt(
+        prompt,
+        allowedGraph.tables,
+      );
+      if (retrievedTables.length > 0) {
+        tables = retrievedTables;
+      } else {
+        this.logger.debug(
+          'Context retrieval fallback [retrieved_tables_empty]: using full allowed graph.',
+        );
       }
     } else {
-      this.logger.debug('Prompt is empty. Falling back to all discovered schemas.');
+      this.logger.debug('Prompt is empty. Falling back to all discovered tables.');
     }
 
-    const selectedSchemaSet = new Set(selectedSchemas);
-    const tables = allowedGraph.tables.filter((table) =>
-      selectedSchemaSet.has(table.schemaName),
-    );
     const selectedTableSet = new Set(tables.map((table) => table.tableFqn));
+    const selectedSchemaSet = new Set(tables.map((table) => table.schemaName));
     const primaryKeys = allowedGraph.primaryKeys.filter((primaryKey) =>
       selectedTableSet.has(primaryKey.tableFqn),
     );
@@ -121,10 +146,16 @@ export class SchemaContextService implements OnModuleInit {
     const columnRules = allowedGraph.columnRules.filter((columnRule) =>
       selectedTableSet.has(columnRule.tableFqn),
     );
-    const schemaSummaries = buildSchemaSummaries(tables, this.envService.schemaSummaryMap);
+    const schemaSummaries = allowedGraph.schemaSummaries.filter((schemaSummary) =>
+      selectedSchemaSet.has(schemaSummary.schemaName),
+    );
 
     this.logger.debug(
-      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${selectedSchemas.join(',') || 'none'} selectedSchemaCount=${selectedSchemas.length} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length} schemaSummaryCount=${schemaSummaries.length}`,
+      `Schema scope resolved. durationMs=${Date.now() - startMs} selectedSchemas=${Array.from(
+        selectedSchemaSet,
+      )
+        .sort((left, right) => left.localeCompare(right))
+        .join(',') || 'none'} selectedSchemaCount=${selectedSchemaSet.size} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length} schemaSummaryCount=${schemaSummaries.length}`,
     );
 
     return {
@@ -145,11 +176,11 @@ export class SchemaContextService implements OnModuleInit {
   }
 
   async refreshSchemaEmbeddings(): Promise<void> {
-    this.logger.log('Manual schema embedding refresh requested.');
+    this.logger.log('Manual context embedding refresh requested.');
 
     if (this.bootstrapPromise) {
       this.logger.log(
-        'Schema embedding refresh is already in progress. Waiting for ongoing run.',
+        'Context embedding refresh is already in progress. Waiting for ongoing run.',
       );
       await this.bootstrapPromise;
       return;
@@ -161,10 +192,10 @@ export class SchemaContextService implements OnModuleInit {
 
     try {
       await this.bootstrapPromise;
-      this.logger.log('Manual schema embedding refresh completed.');
+      this.logger.log('Manual context embedding refresh completed.');
     } catch (error) {
       this.logger.error(
-        `Manual schema embedding refresh failed: ${(error as Error).message}`,
+        `Manual context embedding refresh failed: ${(error as Error).message}`,
         error instanceof Error ? error.stack : undefined,
       );
       throw error;
@@ -179,7 +210,7 @@ export class SchemaContextService implements OnModuleInit {
     this.bootstrapPromise = this.bootstrapSchemaEmbeddings()
       .catch((error) => {
         this.logger.error(
-          `Schema embedding bootstrap failed: ${(error as Error).message}`,
+          `Context embedding bootstrap failed: ${(error as Error).message}`,
           error instanceof Error ? error.stack : undefined,
         );
       })
@@ -190,146 +221,117 @@ export class SchemaContextService implements OnModuleInit {
 
   private async bootstrapSchemaEmbeddings(): Promise<void> {
     const bootstrapStartMs = Date.now();
-    this.logger.log('Schema embedding bootstrap started.');
+    this.logger.log('Context embedding bootstrap started.');
 
-    const tables = await this.tableCatalogService.getAllowedTables({ forceRefresh: true });
-    if (!tables.length) {
+    const rawTables = await this.tableCatalogService.getAllowedTables({
+      forceRefresh: true,
+    });
+    if (!rawTables.length) {
       this.logger.warn(
-        'Skipping schema embedding bootstrap because no allowed tables were found.',
+        'Skipping context embedding bootstrap because no allowed tables were found.',
       );
-      this.schemaEmbeddingAvailabilityCache = {
+      this.contextEmbeddingAvailabilityCache = {
         value: false,
-        expiresAtMs: Date.now() + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+        expiresAtMs: Date.now() + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
       };
       return;
     }
 
-    const schemaDescriptors = this.buildSchemaDescriptors(tables);
-    if (!schemaDescriptors.length) {
-      this.logger.warn('Skipping schema embedding bootstrap because no schemas were discovered.');
-      this.schemaEmbeddingAvailabilityCache = {
+    const catalog = this.summaryCatalogService.getValidatedCatalog(rawTables, {
+      forceRefresh: true,
+    });
+    const tables = applyTableDescriptionsFromCatalog(rawTables, catalog);
+    const contextItems = buildEmbeddedContextItems(tables, catalog);
+    if (!contextItems.length) {
+      this.logger.warn(
+        'Skipping context embedding bootstrap because no embedding items were discovered.',
+      );
+      this.contextEmbeddingAvailabilityCache = {
         value: false,
-        expiresAtMs: Date.now() + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+        expiresAtMs: Date.now() + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
       };
       return;
     }
 
     await this.ensureEmbeddingTable();
 
-    const schemaNames = schemaDescriptors.map((descriptor) => descriptor.schemaName);
     const existingRows = await this.postgresService.query<ExistingEmbeddingMetadataRow>(
       `
-        SELECT schema_name, metadata_hash
-        FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN}
-        WHERE schema_name = ANY($1::text[])
+        SELECT item_type, item_key, metadata_hash
+        FROM ${CONTEXT_EMBEDDINGS_TABLE_FQN}
       `,
-      [schemaNames],
     );
 
-    const existingBySchemaName = new Map(
-      existingRows.rows.map((row) => [row.schema_name.toLowerCase(), row.metadata_hash]),
+    const existingByKey = new Map(
+      existingRows.rows.map((row) => [
+        this.buildContextItemMapKey(row.item_type, row.item_key),
+        row.metadata_hash,
+      ]),
     );
 
-    const pendingSchemas = schemaDescriptors.filter((descriptor) => {
-      return existingBySchemaName.get(descriptor.schemaName) !== descriptor.metadataHash;
-    });
-
-    if (!pendingSchemas.length) {
-      this.logger.log(
-        `Schema embedding bootstrap completed. No updates required. durationMs=${Date.now() - bootstrapStartMs}`,
+    const pendingItems = contextItems.filter((item) => {
+      return (
+        existingByKey.get(this.buildContextItemMapKey(item.itemType, item.itemKey)) !==
+        item.metadataHash
       );
-      this.schemaEmbeddingAvailabilityCache = {
-        value: true,
-        expiresAtMs: Date.now() + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
-      };
-      return;
-    }
+    });
 
     for (
       let index = 0;
-      index < pendingSchemas.length;
-      index += SCHEMA_EMBEDDING_BATCH_SIZE
+      index < pendingItems.length;
+      index += CONTEXT_EMBEDDING_BATCH_SIZE
     ) {
-      const batch = pendingSchemas.slice(index, index + SCHEMA_EMBEDDING_BATCH_SIZE);
-      const embeddingResults = await this.embedSchemaDescriptorBatch(batch);
+      const batch = pendingItems.slice(index, index + CONTEXT_EMBEDDING_BATCH_SIZE);
+      const embeddingResults = await this.embedContextItemsBatch(batch);
 
       for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
-        const schema = batch[batchIndex];
+        const item = batch[batchIndex];
         const embeddingResult = embeddingResults[batchIndex];
         const vector = embeddingResult?.vector;
 
-        if (!vector?.length || !embeddingResult) {
-          throw new Error(`No embedding generated for schema: ${schema.schemaName}`);
+        if (!item || !vector?.length || !embeddingResult) {
+          throw new Error('No embedding generated for a curated context item.');
         }
 
-        const vectorLiteral = toPgVectorLiteral(vector);
-
-        await this.postgresService.query(
-          `
-            INSERT INTO ${SCHEMA_EMBEDDINGS_TABLE_FQN} (
-              schema_name,
-              description,
-              metadata_hash,
-              embedding,
-              updated_at
-            )
-            VALUES ($1, $2, $3, $4::vector, NOW())
-            ON CONFLICT (schema_name)
-            DO UPDATE SET
-              description = EXCLUDED.description,
-              metadata_hash = EXCLUDED.metadata_hash,
-              embedding = EXCLUDED.embedding,
-              updated_at = NOW()
-          `,
-          [
-            schema.schemaName,
-            embeddingResult.description,
-            schema.metadataHash,
-            vectorLiteral,
-          ],
-        );
+        await this.upsertContextEmbedding(item, embeddingResult.description, vector);
       }
     }
 
-    await this.postgresService.query(
-      `
-        DELETE FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN}
-        WHERE NOT (schema_name = ANY($1::text[]))
-      `,
-      [schemaNames],
-    );
+    await this.deleteStaleContextEmbeddings(contextItems);
 
     this.logger.log(
-      `Schema embedding bootstrap completed. updatedSchemas=${pendingSchemas.length} durationMs=${Date.now() - bootstrapStartMs}`,
+      `Context embedding bootstrap completed. updatedItems=${pendingItems.length} durationMs=${Date.now() - bootstrapStartMs}`,
     );
-    this.schemaEmbeddingAvailabilityCache = {
+    this.contextEmbeddingAvailabilityCache = {
       value: true,
-      expiresAtMs: Date.now() + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+      expiresAtMs: Date.now() + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
     };
   }
 
-  private async embedSchemaDescriptorBatch(
-    schemas: SchemaDescriptor[],
-  ): Promise<SchemaEmbeddingResult[]> {
-    if (!schemas.length) {
+  private async embedContextItemsBatch(
+    items: EmbeddedContextItem[],
+  ): Promise<ContextEmbeddingResult[]> {
+    if (!items.length) {
       return [];
     }
 
     try {
       const embeddingResponse = await this.openai.embeddings.create({
         model: this.envService.config.OPENAI_EMBEDDING_MODEL,
-        input: schemas.map((schema) => schema.description),
+        input: items.map((item) => item.description),
       });
 
-      return schemas.map((schema, index) => {
+      return items.map((item, index) => {
         const vector = embeddingResponse.data[index]?.embedding;
         if (!vector?.length) {
-          throw new Error(`No embedding generated for schema: ${schema.schemaName}`);
+          throw new Error(
+            `No embedding generated for ${item.itemType} item ${item.itemKey}.`,
+          );
         }
 
         return {
           vector,
-          description: schema.description,
+          description: item.description,
         };
       });
     } catch (error) {
@@ -337,28 +339,24 @@ export class SchemaContextService implements OnModuleInit {
         throw error;
       }
 
-      if (schemas.length === 1) {
-        return [await this.embedSingleSchemaDescriptorWithTruncation(schemas[0])];
+      if (items.length === 1) {
+        return [await this.embedSingleContextItemWithTruncation(items[0])];
       }
 
-      const midpoint = Math.ceil(schemas.length / 2);
-      const leftEmbeddings = await this.embedSchemaDescriptorBatch(
-        schemas.slice(0, midpoint),
-      );
-      const rightEmbeddings = await this.embedSchemaDescriptorBatch(
-        schemas.slice(midpoint),
-      );
+      const midpoint = Math.ceil(items.length / 2);
+      const leftEmbeddings = await this.embedContextItemsBatch(items.slice(0, midpoint));
+      const rightEmbeddings = await this.embedContextItemsBatch(items.slice(midpoint));
       return [...leftEmbeddings, ...rightEmbeddings];
     }
   }
 
-  private async embedSingleSchemaDescriptorWithTruncation(
-    schema: SchemaDescriptor,
-  ): Promise<SchemaEmbeddingResult> {
-    const sourceDescription = schema.description;
+  private async embedSingleContextItemWithTruncation(
+    item: EmbeddedContextItem,
+  ): Promise<ContextEmbeddingResult> {
+    const sourceDescription = item.description;
     let candidateLength = sourceDescription.length;
 
-    while (candidateLength >= MIN_SCHEMA_EMBEDDING_DESCRIPTION_LENGTH) {
+    while (candidateLength >= MIN_CONTEXT_EMBEDDING_DESCRIPTION_LENGTH) {
       const candidateDescription = sourceDescription.slice(0, candidateLength);
 
       try {
@@ -369,12 +367,14 @@ export class SchemaContextService implements OnModuleInit {
 
         const vector = embeddingResponse.data[0]?.embedding;
         if (!vector?.length) {
-          throw new Error(`No embedding generated for schema: ${schema.schemaName}`);
+          throw new Error(
+            `No embedding generated for ${item.itemType} item ${item.itemKey}.`,
+          );
         }
 
         if (candidateLength !== sourceDescription.length) {
           this.logger.warn(
-            `Truncated schema descriptor for embedding. schema=${schema.schemaName} originalLength=${sourceDescription.length} embeddedLength=${candidateLength}`,
+            `Truncated context descriptor for embedding. itemType=${item.itemType} itemKey=${item.itemKey} originalLength=${sourceDescription.length} embeddedLength=${candidateLength}`,
           );
         }
 
@@ -388,8 +388,8 @@ export class SchemaContextService implements OnModuleInit {
         }
 
         const nextLength = Math.max(
-          MIN_SCHEMA_EMBEDDING_DESCRIPTION_LENGTH,
-          Math.floor(candidateLength * SCHEMA_EMBEDDING_TRUNCATION_FACTOR),
+          MIN_CONTEXT_EMBEDDING_DESCRIPTION_LENGTH,
+          Math.floor(candidateLength * CONTEXT_EMBEDDING_TRUNCATION_FACTOR),
         );
 
         if (nextLength >= candidateLength) {
@@ -397,14 +397,14 @@ export class SchemaContextService implements OnModuleInit {
         }
 
         this.logger.warn(
-          `Schema descriptor exceeded embedding context length. schema=${schema.schemaName} attemptedLength=${candidateLength} nextLength=${nextLength}`,
+          `Context descriptor exceeded embedding context length. itemType=${item.itemType} itemKey=${item.itemKey} attemptedLength=${candidateLength} nextLength=${nextLength}`,
         );
         candidateLength = nextLength;
       }
     }
 
     throw new Error(
-      `Schema descriptor too large for embedding after truncation: ${schema.schemaName}`,
+      `Context descriptor too large for embedding after truncation: ${item.itemType} ${item.itemKey}`,
     );
   }
 
@@ -412,42 +412,109 @@ export class SchemaContextService implements OnModuleInit {
     await this.postgresService.query('CREATE EXTENSION IF NOT EXISTS vector');
 
     await this.postgresService.query(`
-      CREATE TABLE IF NOT EXISTS ${SCHEMA_EMBEDDINGS_TABLE_FQN} (
-        schema_name text PRIMARY KEY,
+      CREATE TABLE IF NOT EXISTS ${CONTEXT_EMBEDDINGS_TABLE_FQN} (
+        item_type text NOT NULL CHECK (item_type IN ('schema', 'table')),
+        item_key text NOT NULL,
+        schema_name text NOT NULL,
         description text NOT NULL,
         metadata_hash text NOT NULL,
         embedding vector(1536) NOT NULL,
-        updated_at timestamptz NOT NULL DEFAULT NOW()
+        updated_at timestamptz NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (item_type, item_key)
       )
     `);
 
     await this.postgresService.query(`
-      CREATE INDEX IF NOT EXISTS idx_report_schema_embeddings_embedding
-      ON ${SCHEMA_EMBEDDINGS_TABLE_FQN}
+      CREATE INDEX IF NOT EXISTS idx_report_context_embeddings_embedding
+      ON ${CONTEXT_EMBEDDINGS_TABLE_FQN}
       USING ivfflat (embedding vector_cosine_ops)
       WITH (lists = 100)
     `);
+
+    await this.postgresService.query(`
+      CREATE INDEX IF NOT EXISTS idx_report_context_embeddings_item_type_schema_name
+      ON ${CONTEXT_EMBEDDINGS_TABLE_FQN} (item_type, schema_name)
+    `);
   }
 
-  private async getSchemasForPrompt(
+  private async upsertContextEmbedding(
+    item: EmbeddedContextItem,
+    description: string,
+    vector: number[],
+  ): Promise<void> {
+    const vectorLiteral = toPgVectorLiteral(vector);
+
+    await this.postgresService.query(
+      `
+        INSERT INTO ${CONTEXT_EMBEDDINGS_TABLE_FQN} (
+          item_type,
+          item_key,
+          schema_name,
+          description,
+          metadata_hash,
+          embedding,
+          updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6::vector, NOW())
+        ON CONFLICT (item_type, item_key)
+        DO UPDATE SET
+          schema_name = EXCLUDED.schema_name,
+          description = EXCLUDED.description,
+          metadata_hash = EXCLUDED.metadata_hash,
+          embedding = EXCLUDED.embedding,
+          updated_at = NOW()
+      `,
+      [
+        item.itemType,
+        item.itemKey,
+        item.schemaName,
+        description,
+        item.metadataHash,
+        vectorLiteral,
+      ],
+    );
+  }
+
+  private async deleteStaleContextEmbeddings(
+    items: EmbeddedContextItem[],
+  ): Promise<void> {
+    const schemaKeys = items
+      .filter((item) => item.itemType === 'schema')
+      .map((item) => item.itemKey);
+    const tableKeys = items
+      .filter((item) => item.itemType === 'table')
+      .map((item) => item.itemKey);
+
+    await this.postgresService.query(
+      `
+        DELETE FROM ${CONTEXT_EMBEDDINGS_TABLE_FQN}
+        WHERE (item_type = 'schema' AND NOT (item_key = ANY($1::text[])))
+           OR (item_type = 'table' AND NOT (item_key = ANY($2::text[])))
+      `,
+      [schemaKeys, tableKeys],
+    );
+  }
+
+  private async getRetrievedTablesForPrompt(
     prompt: string,
-    allSchemas: string[],
-  ): Promise<string[]> {
+    allTables: SchemaContextTable[],
+  ): Promise<SchemaContextTable[]> {
+    const allSchemas = getSchemaNamesFromTables(allTables);
     const allSchemaSet = new Set(allSchemas);
-    const retrievalLimit = Math.max(
+    const schemaRetrievalLimit = Math.max(
       SCHEMA_SELECTION_TOP_K,
       this.envService.config.PGVECTOR_TOP_K,
     );
 
     try {
       this.logger.debug(
-        `Schema selection started. promptLength=${prompt.length} schemaCount=${allSchemas.length} retrievalLimit=${retrievalLimit}`,
+        `Hybrid context retrieval started. promptLength=${prompt.length} schemaCount=${allSchemas.length} tableCount=${allTables.length} schemaRetrievalLimit=${schemaRetrievalLimit} tableRetrievalLimit=${this.envService.config.PGVECTOR_TOP_K}`,
       );
 
-      const schemaEmbeddingsAvailable = await this.hasSchemaEmbeddingsAvailable();
-      if (!schemaEmbeddingsAvailable) {
+      const contextEmbeddingsAvailable = await this.hasContextEmbeddingsAvailable();
+      if (!contextEmbeddingsAvailable) {
         this.logger.debug(
-          'Schema selection fallback [embeddings_unavailable]: using all schemas without prompt embedding.',
+          'Context retrieval fallback [embeddings_unavailable]: using full allowed graph without prompt embedding.',
         );
         return [];
       }
@@ -460,41 +527,39 @@ export class SchemaContextService implements OnModuleInit {
       const embedding = embeddingResponse.data[0]?.embedding;
       if (!embedding?.length) {
         this.logger.warn(
-          'Schema selection fallback [prompt_embedding_empty]: using all schemas.',
+          'Context retrieval fallback [prompt_embedding_empty]: using full allowed graph.',
         );
         return [];
       }
 
       const vectorLiteral = toPgVectorLiteral(embedding);
-      const rows = await this.postgresService.query<SchemaEmbeddingRow>(
+      const schemaRows = await this.postgresService.query<ContextEmbeddingRow>(
         `
-          SELECT schema_name, COALESCE(description, $4) AS description
-          FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN}
-          WHERE schema_name = ANY($1::text[])
+          SELECT item_key, schema_name
+          FROM ${CONTEXT_EMBEDDINGS_TABLE_FQN}
+          WHERE item_type = 'schema'
+            AND item_key = ANY($1::text[])
           ORDER BY embedding <=> $2::vector
           LIMIT $3
         `,
-        [allSchemas, vectorLiteral, retrievalLimit, FALLBACK_SCHEMA_DESCRIPTION],
+        [allSchemas, vectorLiteral, schemaRetrievalLimit],
       );
 
-      if (!rows.rows.length) {
+      if (!schemaRows.rows.length) {
         this.logger.warn(
-          'Schema selection fallback [no_embedding_rows]: using all schemas.',
+          'Context retrieval fallback [no_schema_embedding_rows]: using full allowed graph.',
         );
         return [];
       }
 
       const selectedSchemas: string[] = [];
-      for (const row of rows.rows) {
+      for (const row of schemaRows.rows) {
         const schemaName = row.schema_name.toLowerCase();
-        if (!allSchemaSet.has(schemaName)) {
+        if (!allSchemaSet.has(schemaName) || selectedSchemas.includes(schemaName)) {
           continue;
         }
 
-        if (!selectedSchemas.includes(schemaName)) {
-          selectedSchemas.push(schemaName);
-        }
-
+        selectedSchemas.push(schemaName);
         if (selectedSchemas.length >= SCHEMA_SELECTION_TOP_K) {
           break;
         }
@@ -502,78 +567,139 @@ export class SchemaContextService implements OnModuleInit {
 
       if (!selectedSchemas.length) {
         this.logger.warn(
-          'Schema selection fallback [no_matching_schemas]: using all schemas.',
+          'Context retrieval fallback [no_matching_schemas]: using full allowed graph.',
+        );
+        return [];
+      }
+
+      const selectedSchemaSet = new Set(selectedSchemas);
+      const schemaScopedTables = allTables.filter((table) =>
+        selectedSchemaSet.has(table.schemaName),
+      );
+      const tableFqns = schemaScopedTables.map((table) => table.tableFqn);
+      const tableByFqn = new Map(
+        schemaScopedTables.map((table) => [table.tableFqn, table]),
+      );
+
+      const tableRows = await this.postgresService.query<ContextEmbeddingRow>(
+        `
+          SELECT item_key, schema_name
+          FROM ${CONTEXT_EMBEDDINGS_TABLE_FQN}
+          WHERE item_type = 'table'
+            AND schema_name = ANY($1::text[])
+            AND item_key = ANY($2::text[])
+          ORDER BY embedding <=> $3::vector
+          LIMIT $4
+        `,
+        [selectedSchemas, tableFqns, vectorLiteral, this.envService.config.PGVECTOR_TOP_K],
+      );
+
+      if (!tableRows.rows.length) {
+        this.logger.warn(
+          'Context retrieval fallback [no_table_embedding_rows]: using full allowed graph.',
+        );
+        return [];
+      }
+
+      const selectedTables: SchemaContextTable[] = [];
+      for (const row of tableRows.rows) {
+        const table = tableByFqn.get(row.item_key.toLowerCase());
+        if (!table || selectedTables.some((entry) => entry.tableFqn === table.tableFqn)) {
+          continue;
+        }
+
+        selectedTables.push(table);
+      }
+
+      if (!selectedTables.length) {
+        this.logger.warn(
+          'Context retrieval fallback [no_matching_tables]: using full allowed graph.',
         );
       }
-      return selectedSchemas;
+
+      return selectedTables;
     } catch (error) {
       if (this.isUndefinedTableError(error)) {
-        this.schemaEmbeddingAvailabilityCache = {
+        this.contextEmbeddingAvailabilityCache = {
           value: false,
-          expiresAtMs: Date.now() + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+          expiresAtMs: Date.now() + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
         };
         this.logger.warn(
-          'Schema selection fallback [embedding_table_missing]: using all schemas.',
+          'Context retrieval fallback [embedding_table_missing]: using full allowed graph.',
         );
         return [];
       }
 
       this.logger.error(
-        `Schema selection fallback [unexpected_error]: ${(error as Error).message}`,
+        `Context retrieval fallback [unexpected_error]: ${(error as Error).message}`,
         error instanceof Error ? error.stack : undefined,
       );
       return [];
     }
   }
 
-  private async hasSchemaEmbeddingsAvailable(): Promise<boolean> {
+  private async hasContextEmbeddingsAvailable(): Promise<boolean> {
     const now = Date.now();
     if (
-      this.schemaEmbeddingAvailabilityCache &&
-      now < this.schemaEmbeddingAvailabilityCache.expiresAtMs
+      this.contextEmbeddingAvailabilityCache &&
+      now < this.contextEmbeddingAvailabilityCache.expiresAtMs
     ) {
-      return this.schemaEmbeddingAvailabilityCache.value;
+      return this.contextEmbeddingAvailabilityCache.value;
     }
 
     try {
-      const result = await this.postgresService.query<{ available: number }>(
-        `SELECT 1 AS available FROM ${SCHEMA_EMBEDDINGS_TABLE_FQN} LIMIT 1`,
+      const result = await this.postgresService.query<ContextEmbeddingAvailabilityRow>(
+        `
+          SELECT item_type, COUNT(*)::text AS item_count
+          FROM ${CONTEXT_EMBEDDINGS_TABLE_FQN}
+          GROUP BY item_type
+        `,
       );
-      const available = result.rows.length > 0;
-      this.schemaEmbeddingAvailabilityCache = {
+      const counts = new Map(
+        result.rows.map((row) => [row.item_type, Number(row.item_count)]),
+      );
+      const available = (counts.get('schema') ?? 0) > 0 && (counts.get('table') ?? 0) > 0;
+      this.contextEmbeddingAvailabilityCache = {
         value: available,
-        expiresAtMs: now + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+        expiresAtMs: now + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
       };
 
       if (!available) {
         this.logger.warn(
-          `Schema selection fallback [no_embeddings_seeded]: ${SCHEMA_EMBEDDINGS_TABLE_FQN} is empty.`,
+          `Context retrieval fallback [no_embeddings_seeded]: ${CONTEXT_EMBEDDINGS_TABLE_FQN} is empty or incomplete.`,
         );
       }
 
       return available;
     } catch (error) {
       if (this.isUndefinedTableError(error)) {
-        this.schemaEmbeddingAvailabilityCache = {
+        this.contextEmbeddingAvailabilityCache = {
           value: false,
-          expiresAtMs: now + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+          expiresAtMs: now + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
         };
         this.logger.warn(
-          `Schema selection fallback [embedding_table_missing]: ${SCHEMA_EMBEDDINGS_TABLE_FQN} not found.`,
+          `Context retrieval fallback [embedding_table_missing]: ${CONTEXT_EMBEDDINGS_TABLE_FQN} not found.`,
         );
         return false;
       }
 
       this.logger.error(
-        `Schema embedding availability check failed: ${(error as Error).message}`,
+        `Context embedding availability check failed: ${(error as Error).message}`,
         error instanceof Error ? error.stack : undefined,
       );
-      this.schemaEmbeddingAvailabilityCache = {
+      this.contextEmbeddingAvailabilityCache = {
         value: false,
-        expiresAtMs: now + SCHEMA_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
+        expiresAtMs: now + CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS,
       };
       return false;
     }
+  }
+
+  private buildContextItemMapKey(
+    itemType: EmbeddedContextItemType,
+    itemKey: string,
+  ): string {
+    return `${itemType}|${itemKey.toLowerCase()}`;
   }
 
   private isUndefinedTableError(error: unknown): boolean {
@@ -600,25 +726,6 @@ export class SchemaContextService implements OnModuleInit {
       message.includes('maximum context length') ||
       (message.includes('requested') && message.includes('tokens'))
     );
-  }
-
-  private buildSchemaDescriptors(tables: SchemaContextTable[]): SchemaDescriptor[] {
-    return buildSchemaDescriptors(tables, this.envService.schemaSummaryMap);
-  }
-
-  private groupTablesBySchema(
-    tables: SchemaContextTable[],
-  ): Map<string, SchemaContextTable[]> {
-    const grouped = new Map<string, SchemaContextTable[]>();
-    for (const table of tables) {
-      const schemaTables = grouped.get(table.schemaName);
-      if (schemaTables) {
-        schemaTables.push(table);
-      } else {
-        grouped.set(table.schemaName, [table]);
-      }
-    }
-    return grouped;
   }
 
   getSchemaNamesFromTables(tables: SchemaContextTable[]): string[] {

@@ -33,7 +33,6 @@ const scriptEnv: EmbeddingScriptEnv = {
     PG_QUERY_TIMEOUT_MS: 20000,
     SCHEMA_EMBEDDING_BOOTSTRAP_MODE: 'startup',
     ALLOWED_REPORT_TABLE_SCHEMAS: 'public',
-    SCHEMA_SUMMARY_MAP: {},
     PGVECTOR_TOP_K: 8,
     MAX_SQL_LIMIT: 1000,
   },
@@ -99,7 +98,7 @@ describe('refreshSchemaEmbeddingsWithEnv', () => {
     expect(targetEnv.PG_PASSWORD).toBe('runtime-secret');
     expect(targetEnv.SCHEMA_EMBEDDING_BOOTSTRAP_MODE).toBe('startup');
     expect(logger.log).toHaveBeenCalledWith(
-      expect.stringContaining('Refreshing schema embeddings on db-b.internal:6543/analytics_b.'),
+      expect.stringContaining('Refreshing context embeddings on db-b.internal:6543/analytics_b.'),
     );
   });
 

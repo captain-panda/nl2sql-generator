@@ -12,7 +12,6 @@
     "test:watch": "jest --watch",
     "lint": "echo 'lint not configured'",
     "validate:db": "ts-node -r tsconfig-paths/register scripts/validate-target-db.ts",
-    "summary-map:minify": "ts-node -r tsconfig-paths/register scripts/print-schema-summary-map.ts",
     "setup:schemas": "ts-node -r tsconfig-paths/register scripts/setup-schema-embeddings.ts",
     "refresh:schemas": "ts-node -r tsconfig-paths/register scripts/refresh-schema-embeddings.ts",
     "evals:monitor:create": "ts-node -r tsconfig-paths/register scripts/create-monitoring-eval.ts",

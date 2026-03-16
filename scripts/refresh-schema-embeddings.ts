@@ -50,13 +50,13 @@ export async function refreshSchemaEmbeddingsWithEnv(
     applyRefreshSchemaEmbeddingsEnv(targetEnv, scriptEnv);
 
     log.log(
-      `Refreshing schema embeddings on ${scriptEnv.parsedEnv.PG_HOST}:${scriptEnv.parsedEnv.PG_PORT}/${scriptEnv.parsedEnv.PG_DATABASE}. runtimeUser=${scriptEnv.runtimeUser} embeddingUser=${scriptEnv.effectiveEmbeddingUser} dedicatedEmbeddingCredential=${scriptEnv.usesDedicatedEmbeddingCredential}`,
+      `Refreshing context embeddings on ${scriptEnv.parsedEnv.PG_HOST}:${scriptEnv.parsedEnv.PG_PORT}/${scriptEnv.parsedEnv.PG_DATABASE}. runtimeUser=${scriptEnv.runtimeUser} embeddingUser=${scriptEnv.effectiveEmbeddingUser} dedicatedEmbeddingCredential=${scriptEnv.usesDedicatedEmbeddingCredential}`,
     );
 
     app = await createApplicationContext(AppModule);
     const schemaContextService = app.get(SchemaContextService);
     await schemaContextService.refreshSchemaEmbeddings();
-    log.log('Schema embeddings refreshed successfully.');
+    log.log('Context embeddings refreshed successfully.');
   } finally {
     if (app) {
       await app.close();
@@ -77,7 +77,7 @@ export async function refreshSchemaEmbeddings(): Promise<void> {
     await refreshSchemaEmbeddingsWithEnv(scriptEnv);
   } catch (error) {
     logger.error(
-      `Schema embedding refresh script failed: ${(error as Error).message}`,
+      `Context embedding refresh script failed: ${(error as Error).message}`,
       error instanceof Error ? error.stack : undefined,
     );
     process.exitCode = 1;

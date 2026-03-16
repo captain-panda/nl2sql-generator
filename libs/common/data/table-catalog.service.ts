@@ -66,6 +66,10 @@ interface DistinctColumnValueRow {
 const CATEGORICAL_VALUE_HINT_LIMIT = 30;
 const CATEGORICAL_VALUE_HINT_QUERY_LIMIT = CATEGORICAL_VALUE_HINT_LIMIT + 1;
 const CATEGORICAL_TEXT_COLUMN_NAME_REGEX = /(status|state|type)/i;
+const EXCLUDED_ALLOWED_TABLE_FQNS = new Set([
+  'public.report_context_embeddings',
+  'public.report_schema_embeddings',
+]);
 const TEXT_LIKE_COLUMN_TYPES = new Set([
   'text',
   'character varying',
@@ -195,6 +199,9 @@ export class TableCatalogService {
       const schemaName = row.table_schema.toLowerCase();
       const tableName = row.table_name.toLowerCase();
       const tableFqn = `${schemaName}.${tableName}`;
+      if (EXCLUDED_ALLOWED_TABLE_FQNS.has(tableFqn)) {
+        continue;
+      }
 
       const existing = tableMap.get(tableFqn);
       if (!existing) {
@@ -241,12 +248,7 @@ export class TableCatalogService {
       return {
         ...table,
         ...(categoricalValueHints ? { categoricalValueHints } : {}),
-        description: this.buildTableDescription(
-          table.schemaName,
-          table.tableName,
-          columnDescriptorsByTable.get(table.tableFqn) ?? [],
-          categoricalValueHints,
-        ),
+        description: '',
       };
     });
 
@@ -699,33 +701,6 @@ export class TableCatalogService {
     }
 
     columns.push(columnName);
-  }
-
-  private buildTableDescription(
-    schemaName: string,
-    tableName: string,
-    columns: ColumnDescriptor[],
-    categoricalValueHints?: Record<string, string[]>,
-  ): string {
-    const trimmedColumns = columns.slice(0, 50);
-    const columnsPart = trimmedColumns.length
-      ? `columns: ${trimmedColumns
-          .map((column) => `${this.formatSqlIdentifier(column.name)}:${column.type}`)
-          .join(', ')}`
-      : 'columns unavailable';
-    const categoricalHintEntries = Object.entries(categoricalValueHints ?? {})
-      .filter(([, values]) => values.length > 0)
-      .sort((left, right) => left[0].localeCompare(right[0]));
-    const categoricalHintsPart = categoricalHintEntries.length
-      ? ` Categorical value hints: ${categoricalHintEntries
-          .map(
-            ([columnName, values]) =>
-              `${this.formatSqlIdentifier(columnName)}=[${values.join(' | ')}]`,
-          )
-          .join(', ')}.`
-      : '';
-
-    return `Table ${schemaName}.${tableName} with ${columnsPart}.${categoricalHintsPart}`;
   }
 
   private formatSqlIdentifier(identifier: string): string {

@@ -35,7 +35,6 @@ const scriptEnv: EmbeddingScriptEnv = {
     PG_QUERY_TIMEOUT_MS: 20000,
     SCHEMA_EMBEDDING_BOOTSTRAP_MODE: 'manual',
     ALLOWED_REPORT_TABLE_SCHEMAS: 'public',
-    SCHEMA_SUMMARY_MAP: {},
     PGVECTOR_TOP_K: 8,
     MAX_SQL_LIMIT: 1000,
   },
@@ -94,7 +93,7 @@ describe('buildSetupSchemaEmbeddingsSpawnConfig', () => {
       '-v',
       'ON_ERROR_STOP=1',
       '-c',
-      'TRUNCATE TABLE public.report_schema_embeddings',
+      'TRUNCATE TABLE public.report_context_embeddings',
     ]);
     expect(spawnConfig.env.PGPASSWORD).toBe('embedding-secret');
     expect(spawnConfig.env.PGSSLMODE).toBe('require');
@@ -195,12 +194,12 @@ describe('setupSchemaEmbeddingsWithEnv', () => {
       '-v',
       'ON_ERROR_STOP=1',
       '-c',
-      'TRUNCATE TABLE public.report_schema_embeddings',
+      'TRUNCATE TABLE public.report_context_embeddings',
     ]);
     expect(refreshEmbeddings).toHaveBeenCalledWith(scriptEnv);
-    expect(logger.log).toHaveBeenCalledWith('Provisioning schema embedding infrastructure.');
-    expect(logger.log).toHaveBeenCalledWith('Clearing existing schema embedding rows.');
-    expect(logger.log).toHaveBeenCalledWith('Rebuilding schema embeddings.');
+    expect(logger.log).toHaveBeenCalledWith('Provisioning context embedding infrastructure.');
+    expect(logger.log).toHaveBeenCalledWith('Clearing existing context embedding rows.');
+    expect(logger.log).toHaveBeenCalledWith('Rebuilding context embeddings.');
   });
 
   it('stops before refresh when truncate fails', async () => {

@@ -11,13 +11,13 @@ npm run build
 npm start
 ```
 
-Optional full reset and rebuild of schema embeddings:
+Optional full reset and rebuild of curated context embeddings:
 
 ```bash
 npm run setup:schemas
 ```
 
-`setup:schemas` loads `.env`, uses the same `PG_HOST`, `PG_PORT`, `PG_DATABASE`, and `PG_SSL` as the app, preflights server-side `pgvector` availability, provisions `public.report_schema_embeddings`, deletes all existing rows from that table, and rebuilds embeddings immediately in the same run. If `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD` are set, the command uses them as a privileged maintenance credential while still granting runtime `PG_USER` read access to the embedding table. This command is intentionally destructive for existing embedding rows, and if the rebuild fails after truncation the table may remain empty until rerun.
+`setup:schemas` loads `.env`, uses the same `PG_HOST`, `PG_PORT`, `PG_DATABASE`, and `PG_SSL` as the app, validates `docs/summary-map.json` against the allowed DB graph, preflights server-side `pgvector` availability, provisions `public.report_context_embeddings`, deletes all existing rows from that table, and rebuilds embeddings immediately in the same run. If `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD` are set, the command uses them as a privileged maintenance credential while still granting runtime `PG_USER` read access to the embedding table. This command is intentionally destructive for existing embedding rows, and if the rebuild fails after truncation the table may remain empty until rerun.
 
 Validate the current `.env` against the target database before starting:
 
@@ -25,19 +25,13 @@ Validate the current `.env` against the target database before starting:
 npm run validate:db
 ```
 
-Manual refresh of schema embeddings without an explicit truncate step:
+Manual refresh of curated context embeddings without an explicit truncate step:
 
 ```bash
 npm run refresh:schemas
 ```
 
-`refresh:schemas` also loads `.env` and targets the same database as the app. If `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD` are set, the command uses them for the refresh while forcing `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` for the script run.
-
-Schema summary map minification (for `SCHEMA_SUMMARY_MAP` env):
-
-```bash
-npm run summary-map:minify -- docs/schema-summary-map.json
-```
+`refresh:schemas` also loads `.env`, validates `docs/summary-map.json`, targets the same database as the app, and incrementally upserts/deletes rows in `public.report_context_embeddings`. If `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD` are set, the command uses them for the refresh while forcing `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` for the script run.
 
 ## Dev Debugging
 
@@ -131,13 +125,12 @@ npm run evals:phoenix:run -- --window-hours=24
 - If code changed since the last build, run `npm run build` before `npm run start`.
 - For the safest first cutover to a different database, keep:
   - `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual`
-  - `SCHEMA_SUMMARY_MAP={}`
   - `ALLOWED_REPORT_TABLE_SCHEMAS` as an explicit comma-separated list for the target database
 - Run `npm run validate:db` after updating `.env` and before starting traffic. The validator checks:
   - PostgreSQL connectivity
   - visible and allowed schemas
   - table discovery and SELECT privileges
-  - schema summary-map coverage
+  - `docs/summary-map.json` coverage
   - embedding-table presence and embedding freshness
 - If the validator reports stale or incomplete embeddings, reset and rebuild them with a sufficiently privileged credential:
 
@@ -150,17 +143,14 @@ npm run setup:schemas
   - optionally set `EMBEDDING_PG_USER` / `EMBEDDING_PG_PASSWORD`
   - run `npm run setup:schemas`
   - start the app with `npm run start`
-  - use `npm run refresh:schemas` later for follow-up refreshes when schemas or summaries change
+  - use `npm run refresh:schemas` later for follow-up refreshes when schemas or curated descriptions change
 
 ## Schema Summary Maps
 
-- Runtime uses the `SCHEMA_SUMMARY_MAP` env var. The app does not read `docs/schema-summary-map.json` automatically.
-- Treat `docs/schema-summary-map.json` as a maintained source file that must be minified into `SCHEMA_SUMMARY_MAP`.
-- When switching between database A and B, prefer separate files such as:
-  - `docs/schema-summary-map.a.json`
-  - `docs/schema-summary-map.b.json`
-- If the same schema name exists in both databases but means different things, do not reuse the same summary text.
-- The safest immediate cross-database cutover is `SCHEMA_SUMMARY_MAP={}`. After the target database is stable, add target-specific summaries and refresh embeddings.
+- Runtime reads `docs/summary-map.json` directly.
+- The file must contain both `schemas` and `tables` sections and must match the current allowed DB graph exactly.
+- When switching between database A and B, replace `docs/summary-map.json` with the target-specific curated catalog before refreshing embeddings.
+- If the same schema or table name exists in both databases but means different things, do not reuse the same description text.
 
 ## APIs
 
@@ -184,22 +174,21 @@ npm run setup:schemas
 
 - Report metadata/results are not persisted in app DB.
 - No PDF generation or object storage is used.
-- SQL generation is restricted to discovered base tables in the selected schemas.
+- SQL generation is restricted to discovered base tables in the selected/retrieved context.
 - SQL must use schema-qualified table names (for example: `spider_meta.train_gold_pairs`).
 - Mixed-case PostgreSQL column names are preserved from metadata and normalized to quoted identifiers in generated SQL when needed.
 - `ALLOWED_REPORT_TABLE_SCHEMAS=*` includes all discovered schemas except `pg_catalog` and `information_schema`.
-- Prompt processing selects top 2 relevant schemas from schema embeddings, then includes all tables from those schemas.
-- If schema embedding retrieval fails or is unavailable, runtime falls back to all discovered schemas.
-- If schema embeddings are unavailable, prompt-time embedding generation is skipped and fallback is used directly.
-- Schema summaries are sourced from `SCHEMA_SUMMARY_MAP` (JSON object text) with deterministic fallback for missing schemas.
-- Schema embeddings are built from schema summary text plus table names, column names, and column data types.
-- Canonical summary map file is `docs/schema-summary-map.json` (pretty-printed for maintenance).
-- When schema summary text or column datatypes change, run `npm run refresh:schemas` to regenerate summary-enriched schema embeddings.
+- Prompt processing retrieves top 2 relevant schemas from curated schema embeddings, then retrieves top tables within those schemas.
+- If embedding retrieval fails or is unavailable, runtime falls back to the full allowed graph.
+- Schema summaries and table descriptions are sourced from `docs/summary-map.json` with no env-based fallback.
+- Embeddings are built from curated schema/table descriptions plus their identifiers, not from metadata-derived prose.
+- Canonical summary catalog file is `docs/summary-map.json`.
+- When curated descriptions change, run `npm run refresh:schemas` to regenerate embeddings.
 - Default `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=manual` avoids startup embedding refresh and token use.
-- `manual` disables startup refresh only; if `public.report_schema_embeddings` already exists in the target database, runtime still reads it and may require a reset/rebuild after a database switch.
+- `manual` disables startup refresh only; if `public.report_context_embeddings` already exists in the target database, runtime still reads it and may require a reset/rebuild after a database switch.
 - `EMBEDDING_PG_USER` and `EMBEDDING_PG_PASSWORD` are optional maintenance-only credential overrides for `setup:schemas` and `refresh:schemas`.
 - `setup:schemas` performs a destructive row reset before rebuilding embeddings.
-- Run `npm run refresh:schemas` to update schema embeddings explicitly.
-- After deploying datatype-aware embedding changes, refresh or reset existing embeddings because stored rows will be stale relative to the new descriptor format.
+- Run `npm run refresh:schemas` to update curated context embeddings explicitly.
+- After deploying curated-description changes, refresh or reset existing embeddings because stored rows will be stale relative to the current catalog.
 - Set `SCHEMA_EMBEDDING_BOOTSTRAP_MODE=startup` to restore automatic startup refresh.
 - `rows` are returned as an array of output objects.

@@ -2,8 +2,14 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import { EnvService, parseEnv } from '@common/config/env';
+import {
+  buildEmbeddedContextItems,
+  getSummaryCatalogPath,
+  getSchemaNamesFromTables,
+  loadSummaryCatalogFromFile,
+  validateSummaryCatalogCoverage,
+} from '@common/data';
 import { PostgresService } from '@common/data/postgres.service';
-import { buildSchemaDescriptors, getSchemaNamesFromTables } from '@common/data/schema-descriptor.util';
 import { TableCatalogService } from '@common/data/table-catalog.service';
 
 interface VisibleSchemaRow {
@@ -21,7 +27,8 @@ interface EmbeddingTableStateRow {
 }
 
 interface EmbeddingMetadataRow {
-  schema_name: string;
+  item_type: 'schema' | 'table';
+  item_key: string;
   metadata_hash: string;
 }
 
@@ -62,19 +69,7 @@ async function main(): Promise<void> {
     if (parsedEnv.ALLOWED_REPORT_TABLE_SCHEMAS === '*') {
       report(
         'WARN',
-        'ALLOWED_REPORT_TABLE_SCHEMAS=* exposes every visible schema outside pg_catalog and information_schema. Prefer an explicit list when switching between database A and B.',
-      );
-    }
-
-    if (Object.keys(parsedEnv.SCHEMA_SUMMARY_MAP).length === 0) {
-      report(
-        'WARN',
-        'SCHEMA_SUMMARY_MAP is empty. This is safe for the first cutover and will use fallback schema descriptions.',
-      );
-    } else {
-      report(
-        'PASS',
-        `SCHEMA_SUMMARY_MAP contains ${Object.keys(parsedEnv.SCHEMA_SUMMARY_MAP).length} configured schema summaries.`,
+        'ALLOWED_REPORT_TABLE_SCHEMAS=* exposes every visible schema outside pg_catalog and information_schema. Prefer an explicit list when switching between databases.',
       );
     }
 
@@ -136,6 +131,7 @@ async function main(): Promise<void> {
         `Discovered ${allowedTables.length} allowed table(s) across ${discoveredAllowedSchemas.length} schema(s): ${joinList(discoveredAllowedSchemas)}.`,
       );
     }
+    const allowedTableSet = new Set(allowedTables.map((table) => table.tableFqn));
 
     const tablePrivilegeResult = await postgresService.query<TablePrivilegeRow>(
       `
@@ -156,9 +152,10 @@ async function main(): Promise<void> {
       `,
       [includeAllSchemas, configuredSchemas],
     );
-    const tablesWithoutSelect = tablePrivilegeResult.rows.filter(
-      (row) => !row.has_select,
-    );
+    const tablesWithoutSelect = tablePrivilegeResult.rows.filter((row) => {
+      const tableFqn = `${row.table_schema}.${row.table_name}`;
+      return allowedTableSet.has(tableFqn) && !row.has_select;
+    });
 
     if (tablesWithoutSelect.length > 0) {
       const deniedTables = tablesWithoutSelect
@@ -173,51 +170,40 @@ async function main(): Promise<void> {
       report('PASS', 'Runtime user has SELECT privilege on all allowed tables.');
     }
 
-    const summaryMapKeys = Object.keys(parsedEnv.SCHEMA_SUMMARY_MAP).sort();
-    if (summaryMapKeys.length > 0 && allowedTables.length > 0) {
-      const allowedSchemaSet = new Set(getSchemaNamesFromTables(allowedTables));
-      const unusedSummarySchemas = summaryMapKeys.filter(
-        (schemaName) => !allowedSchemaSet.has(schemaName),
+    const summaryCatalogPath = getSummaryCatalogPath();
+    let catalog = null;
+    try {
+      catalog = loadSummaryCatalogFromFile(summaryCatalogPath);
+      validateSummaryCatalogCoverage(catalog, allowedTables);
+      report(
+        'PASS',
+        `Summary catalog ${summaryCatalogPath} covers ${Object.keys(catalog.schemas).length} schema(s) and ${Object.keys(catalog.tables).length} table(s) exactly.`,
       );
-      const missingSummarySchemas = Array.from(allowedSchemaSet).filter(
-        (schemaName) => !parsedEnv.SCHEMA_SUMMARY_MAP[schemaName],
+    } catch (error) {
+      report(
+        'ERROR',
+        error instanceof Error ? error.message : String(error),
       );
-
-      if (unusedSummarySchemas.length > 0) {
-        report(
-          'WARN',
-          `SCHEMA_SUMMARY_MAP contains schema(s) that are not part of the current allowed schema set: ${joinList(unusedSummarySchemas)}.`,
-        );
-      }
-
-      if (missingSummarySchemas.length > 0) {
-        report(
-          'WARN',
-          `Allowed schema(s) without configured summary text will fall back to generated descriptions: ${joinList(missingSummarySchemas)}.`,
-        );
-      } else {
-        report('PASS', 'Every allowed schema has a configured summary.');
-      }
     }
 
     const embeddingTableResult = await postgresService.query<EmbeddingTableStateRow>(
-      `SELECT to_regclass('public.report_schema_embeddings') AS relation_name`,
+      `SELECT to_regclass('public.report_context_embeddings') AS relation_name`,
     );
     const embeddingTableName = embeddingTableResult.rows[0]?.relation_name ?? null;
 
     if (!embeddingTableName) {
       report(
         'WARN',
-        'Embedding table public.report_schema_embeddings does not exist. Runtime will fall back to non-embedding schema selection.',
+        'Embedding table public.report_context_embeddings does not exist. Runtime will fall back to non-embedding context selection.',
       );
     } else {
       report('PASS', `Embedding table ${embeddingTableName} exists.`);
 
       const embeddingRows = await postgresService.query<EmbeddingMetadataRow>(
         `
-          SELECT LOWER(schema_name) AS schema_name, metadata_hash
-          FROM public.report_schema_embeddings
-          ORDER BY schema_name
+          SELECT LOWER(item_type) AS item_type, LOWER(item_key) AS item_key, metadata_hash
+          FROM public.report_context_embeddings
+          ORDER BY item_type, item_key
         `,
       );
 
@@ -226,74 +212,74 @@ async function main(): Promise<void> {
           'WARN',
           'Embedding table exists but contains no rows. Runtime will fall back until embeddings are refreshed.',
         );
-      } else if (!allowedTables.length) {
+      } else if (!allowedTables.length || !catalog) {
         report(
           'WARN',
-          `Embedding table contains ${embeddingRows.rows.length} row(s), but no allowed tables were discovered to validate freshness.`,
+          `Embedding table contains ${embeddingRows.rows.length} row(s), but allowed tables or summary catalog validation were unavailable for freshness checks.`,
         );
       } else {
-        const expectedDescriptors = buildSchemaDescriptors(
-          allowedTables,
-          parsedEnv.SCHEMA_SUMMARY_MAP,
-        );
-        const expectedBySchema = new Map(
-          expectedDescriptors.map((descriptor) => [
-            descriptor.schemaName,
-            descriptor.metadataHash,
+        const expectedItems = buildEmbeddedContextItems(allowedTables, catalog);
+        const expectedByKey = new Map(
+          expectedItems.map((item) => [
+            `${item.itemType}|${item.itemKey}`,
+            item.metadataHash,
           ]),
         );
-        const actualBySchema = new Map(
-          embeddingRows.rows.map((row) => [row.schema_name, row.metadata_hash]),
+        const actualByKey = new Map(
+          embeddingRows.rows.map((row) => [
+            `${row.item_type}|${row.item_key}`,
+            row.metadata_hash,
+          ]),
         );
 
-        const missingEmbeddingSchemas = expectedDescriptors
-          .map((descriptor) => descriptor.schemaName)
-          .filter((schemaName) => !actualBySchema.has(schemaName));
-        const extraEmbeddingSchemas = embeddingRows.rows
-          .map((row) => row.schema_name)
-          .filter((schemaName) => !expectedBySchema.has(schemaName));
-        const staleEmbeddingSchemas = expectedDescriptors
+        const missingEmbeddingItems = expectedItems
+          .map((item) => `${item.itemType}|${item.itemKey}`)
+          .filter((key) => !actualByKey.has(key));
+        const extraEmbeddingItems = embeddingRows.rows
+          .map((row) => `${row.item_type}|${row.item_key}`)
+          .filter((key) => !expectedByKey.has(key));
+        const staleEmbeddingItems = expectedItems
           .filter(
-            (descriptor) =>
-              actualBySchema.has(descriptor.schemaName) &&
-              actualBySchema.get(descriptor.schemaName) !== descriptor.metadataHash,
+            (item) =>
+              actualByKey.has(`${item.itemType}|${item.itemKey}`) &&
+              actualByKey.get(`${item.itemType}|${item.itemKey}`) !== item.metadataHash,
           )
-          .map((descriptor) => descriptor.schemaName);
+          .map((item) => `${item.itemType}|${item.itemKey}`);
 
         if (
-          missingEmbeddingSchemas.length > 0 ||
-          extraEmbeddingSchemas.length > 0 ||
-          staleEmbeddingSchemas.length > 0
+          missingEmbeddingItems.length > 0 ||
+          extraEmbeddingItems.length > 0 ||
+          staleEmbeddingItems.length > 0
         ) {
-          if (missingEmbeddingSchemas.length > 0) {
+          if (missingEmbeddingItems.length > 0) {
             report(
               'ERROR',
-              `Embedding rows are missing for allowed schema(s): ${joinList(missingEmbeddingSchemas)}.`,
+              `Embedding rows are missing for curated context items: ${joinList(missingEmbeddingItems)}.`,
             );
           }
 
-          if (extraEmbeddingSchemas.length > 0) {
+          if (extraEmbeddingItems.length > 0) {
             report(
               'ERROR',
-              `Embedding table contains schema(s) outside the current allowed set: ${joinList(extraEmbeddingSchemas)}.`,
+              `Embedding table contains rows outside the current curated context set: ${joinList(extraEmbeddingItems)}.`,
             );
           }
 
-          if (staleEmbeddingSchemas.length > 0) {
+          if (staleEmbeddingItems.length > 0) {
             report(
               'ERROR',
-              `Embedding metadata hash mismatch detected for schema(s): ${joinList(staleEmbeddingSchemas)}.`,
+              `Embedding metadata hash mismatch detected for curated context items: ${joinList(staleEmbeddingItems)}.`,
             );
           }
 
           report(
             'WARN',
-            'Refresh embeddings with a sufficiently privileged database B credential: npm run setup:schemas && npm run refresh:schemas.',
+            'Refresh embeddings with a sufficiently privileged credential: npm run setup:schemas or npm run refresh:schemas.',
           );
         } else {
           report(
             'PASS',
-            `Embedding table contains ${embeddingRows.rows.length} fresh row(s) for the current allowed schema set.`,
+            `Embedding table contains ${embeddingRows.rows.length} fresh row(s) for the current curated context set.`,
           );
         }
       }
