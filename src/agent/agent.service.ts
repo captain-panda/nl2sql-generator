@@ -6,6 +6,10 @@ import { z } from 'zod';
 import { EnvService } from '@common/config/env';
 import { ERROR_CODES } from '@common/constants';
 import {
+  buildExactColumnMapText,
+  buildRichSchemaContextText,
+} from '@common/data/schema-context-render.util';
+import {
   AgentSqlOutput,
   SchemaCheckConstraint,
   SchemaColumnRule,
@@ -101,21 +105,11 @@ export class AgentService {
       `SQL generation started. titleProvided=${Boolean(input.title)} promptLength=${input.prompt.length} availableTableCount=${input.availableTables.length} constraintScopeCounts=${JSON.stringify(constraintScopeCounts)}`,
     );
 
-    const tableContext = input.availableTables
-      .map(
-        (table) =>
-          `- ${table.tableFqn} (${table.columns
-            .map((columnName) => this.formatSqlIdentifier(columnName))
-            .join(', ')}): ${
-            table.description || 'No description provided.'
-          }`,
-      )
-      .join('\n');
-    const schemaSummaryContext = input.schemaSummaries
-      .slice()
-      .sort((a, b) => a.schemaName.localeCompare(b.schemaName))
-      .map((schemaSummary) => `- ${schemaSummary.schemaName}: ${schemaSummary.summary}`)
-      .join('\n');
+    const schemaContextText = buildRichSchemaContextText({
+      availableTables: input.availableTables,
+      schemaSummaries: input.schemaSummaries,
+    });
+    const exactColumnMapText = buildExactColumnMapText(input.availableTables);
     const temporalFieldContext = this.getTemporalFieldContext(input.availableTables);
     const dateOnlyFieldContext = Array.from(temporalFieldContext.dateOnlyFields)
       .sort((left, right) => left.localeCompare(right))
@@ -167,11 +161,13 @@ export class AgentService {
       '16) Never compare values to NULL using =, !=, or <>. Use IS NULL / IS NOT NULL.',
       '17) Never join mismatched ID types. When both tables contain the same business-key column name, prefer that business key (using explicit casts when needed) instead of generic table.id joins.',
       "18) For natural-language categorical terms (such as status/state/type), use categorical value hints from table context. If exact match is unavailable, use contains matching with ILIKE. For requests mentioning 'pending', default to statuses containing 'PENDING' when available.",
-      'If a column name contains uppercase letters or other special characters, preserve it exactly and wrap it in double quotes.',
-      'Selected schema summaries:',
-      schemaSummaryContext || '- none',
-      'Retrieved reporting tables:',
-      tableContext || '- none',
+      '19) Copy table and column names verbatim from the provided schema context.',
+      '20) Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
+      '21) Prefer the Exact column map below over prose when selecting identifiers.',
+      '22) If a column name contains uppercase letters or other special characters, always emit it double-quoted exactly as shown.',
+      schemaContextText,
+      'Exact column map (copy identifiers verbatim from here):',
+      exactColumnMapText,
       'Date-only fields:',
       dateOnlyFieldContext || '- none',
       'Date-and-time fields:',

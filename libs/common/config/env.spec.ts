@@ -21,7 +21,7 @@ describe('parseEnv', () => {
     expect(parsed.LOG_PROMPT_TEXT).toBe(false);
     expect(parsed.LOG_RESULT_ROWS).toBe(false);
     expect(parsed.OPENAI_RESPONSES_STORE).toBe(false);
-    expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v1');
+    expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v2');
     expect(parsed.OPENAI_MONITORING_EVAL_ID).toBeUndefined();
     expect(parsed.PHOENIX_ENABLED).toBe(false);
     expect(parsed.PHOENIX_COLLECTOR_ENDPOINT).toBeUndefined();

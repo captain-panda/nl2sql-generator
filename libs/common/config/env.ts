@@ -53,7 +53,7 @@ const envSchema = z.object({
   OPENAI_MODEL: z.string().min(1).default('gpt-4.1-mini'),
   OPENAI_EMBEDDING_MODEL: z.string().min(1).default('text-embedding-3-small'),
   OPENAI_RESPONSES_STORE: booleanFromString,
-  OPENAI_PROMPT_VERSION: z.string().min(1).default('agent_sql_v1'),
+  OPENAI_PROMPT_VERSION: z.string().min(1).default('agent_sql_v2'),
   OPENAI_MONITORING_EVAL_ID: optionalTrimmedString,
 
   PHOENIX_ENABLED: booleanFromString,

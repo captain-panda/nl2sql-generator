@@ -52,7 +52,7 @@ npm run start:debug
   - `LOG_RESULT_ROWS=true` to print full output rows
 - Responses API storage is off by default:
   - `OPENAI_RESPONSES_STORE=false`
-  - `OPENAI_PROMPT_VERSION=agent_sql_v1`
+  - `OPENAI_PROMPT_VERSION=agent_sql_v2`
   - `OPENAI_MONITORING_EVAL_ID=` only when running monitoring evals
 - Phoenix tracing is off by default:
   - `PHOENIX_ENABLED=false`
@@ -63,7 +63,7 @@ npm run start:debug
 - The app can optionally store Responses API outputs for monitoring evals.
 - Enable storage in staging or production by setting:
   - `OPENAI_RESPONSES_STORE=true`
-  - `OPENAI_PROMPT_VERSION=agent_sql_v1`
+  - `OPENAI_PROMPT_VERSION=agent_sql_v2`
 - Create the monitoring eval definition once:
 
 ```bash

@@ -42,6 +42,32 @@ describe('SqlGuardService', () => {
       columnTypes: { id: 'uuid', name: 'text' },
     },
   ];
+  const mixedCaseTables: SchemaContextTable[] = [
+    {
+      tableFqn: 'public.mixed_case_example',
+      schemaName: 'public',
+      tableName: 'mixed_case_example',
+      description: 'Mixed-case column example table.',
+      columns: [
+        'id',
+        'customerId',
+        'createdAt',
+        'loanType',
+        'maskedAadhaar',
+        'smsType',
+        'faaConsentReferenceId',
+      ],
+      columnTypes: {
+        id: 'integer',
+        customerId: 'uuid',
+        createdAt: 'timestamp with time zone',
+        loanType: 'text',
+        maskedAadhaar: 'text',
+        smsType: 'text',
+        faaConsentReferenceId: 'text',
+      },
+    },
+  ];
 
   it('accepts schema-qualified select query for allowlisted tables', () => {
     const sql = service.validateAndNormalize(
@@ -50,7 +76,7 @@ describe('SqlGuardService', () => {
     );
 
     expect(sql).toContain(
-      'SELECT id, db_id FROM "spider_meta"."train_gold_pairs" LIMIT 20',
+      'SELECT "id", "db_id" FROM "spider_meta"."train_gold_pairs" LIMIT 20',
     );
   });
 
@@ -113,6 +139,24 @@ describe('SqlGuardService', () => {
     ).toThrow('SQL_UNKNOWN_COLUMN');
   });
 
+  it('rejects unresolved aliases before the database sees the query', () => {
+    expect(() =>
+      service.validateAndNormalize(
+        'SELECT x.customerId FROM public.mixed_case_example m',
+        mixedCaseTables,
+      ),
+    ).toThrow('SQL_UNKNOWN_COLUMN:x.customerId');
+  });
+
+  it('rejects ambiguous unqualified columns before the database sees the query', () => {
+    expect(() =>
+      service.validateAndNormalize(
+        'SELECT id FROM public.customer c JOIN public.partner p ON c.id = p.id',
+        customerTables,
+      ),
+    ).toThrow('SQL_UNKNOWN_COLUMN:ambiguous unqualified column reference "id"');
+  });
+
   it('normalizes case-mismatched column identifiers to quoted PostgreSQL-safe SQL', () => {
     const sql = service.validateAndNormalize(
       'SELECT c.partnerid, COUNT(*) AS cnt FROM public.customer c GROUP BY c.partnerid ORDER BY cnt DESC',
@@ -121,5 +165,56 @@ describe('SqlGuardService', () => {
 
     expect(sql).toContain('"c"."partnerId"');
     expect(sql).toContain('FROM "public"."customer" AS "c"');
+  });
+
+  it.each([
+    ['customerid', 'customerId'],
+    ['createdat', 'createdAt'],
+    ['loantype', 'loanType'],
+    ['maskedaadhaar', 'maskedAadhaar'],
+    ['smstype', 'smsType'],
+    ['faaconsentreferenceid', 'faaConsentReferenceId'],
+  ])(
+    'normalizes lowercase %s to exact quoted mixed-case column %s',
+    (rawColumnName, expectedColumnName) => {
+      const sql = service.validateAndNormalize(
+        `SELECT m.${rawColumnName} FROM public.mixed_case_example m`,
+        mixedCaseTables,
+      );
+
+      expect(sql).toContain(`"m"."${expectedColumnName}"`);
+      expect(sql).toContain('FROM "public"."mixed_case_example" AS "m"');
+    },
+  );
+
+  it('allows valid cte aliases without treating them as unresolved aliases', () => {
+    const sql = service.validateAndNormalize(
+      `
+        WITH customer_cte AS (
+          SELECT c."partnerId" AS partner_id FROM public.customer c
+        )
+        SELECT customer_cte.partner_id FROM customer_cte LIMIT 10
+      `,
+      customerTables,
+    );
+
+    expect(sql).toContain('WITH "customer_cte" AS');
+    expect(sql).toContain('SELECT "customer_cte".partner_id FROM "customer_cte" LIMIT 10');
+  });
+
+  it('allows valid derived table aliases without treating them as unresolved aliases', () => {
+    const sql = service.validateAndNormalize(
+      `
+        SELECT sq.partner_id
+        FROM (
+          SELECT c."partnerId" AS partner_id FROM public.customer c
+        ) sq
+        LIMIT 10
+      `,
+      customerTables,
+    );
+
+    expect(sql).toContain('SELECT "sq".partner_id');
+    expect(sql).toContain('FROM (SELECT "c"."partnerId" AS "partner_id" FROM "public"."customer" AS "c") AS "sq" LIMIT 10');
   });
 });

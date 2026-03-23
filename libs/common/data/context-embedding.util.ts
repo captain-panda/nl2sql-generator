@@ -7,6 +7,11 @@ import {
 } from '@common/types';
 
 import { getSchemaNamesFromTables } from './summary-catalog.util';
+import {
+  buildSchemaEmbeddingDescription,
+  buildTableEmbeddingDescription,
+  getNormalizedTableEmbeddingMetadata,
+} from './schema-context-render.util';
 
 export function buildEmbeddedContextItems(
   tables: SchemaContextTable[],
@@ -14,7 +19,11 @@ export function buildEmbeddedContextItems(
 ): EmbeddedContextItem[] {
   const schemaItems = getSchemaNamesFromTables(tables).map((schemaName) => {
     const summary = catalog.schemas[schemaName];
-    const description = `Schema ${schemaName}. ${summary}`;
+    const description = buildSchemaEmbeddingDescription({
+      schemaName,
+      schemaSummary: summary,
+      tables,
+    });
     return {
       itemType: 'schema' as const,
       itemKey: schemaName,
@@ -25,6 +34,10 @@ export function buildEmbeddedContextItems(
         itemKey: schemaName,
         schemaName,
         summary,
+        tables: tables
+          .filter((table) => table.schemaName === schemaName)
+          .map((table) => table.tableFqn)
+          .sort((left, right) => left.localeCompare(right)),
       }),
     };
   });
@@ -33,11 +46,14 @@ export function buildEmbeddedContextItems(
     .sort((left, right) => left.tableFqn.localeCompare(right.tableFqn))
     .map((table) => {
       const schemaSummary = catalog.schemas[table.schemaName];
-      const tableDescription = catalog.tables[table.tableFqn];
-      const description = [
-        `Schema ${table.schemaName}. ${schemaSummary}`,
-        `Table ${table.tableFqn}. ${tableDescription}`,
-      ].join(' ');
+      const tableDescription = table.description || catalog.tables[table.tableFqn];
+      const description = buildTableEmbeddingDescription({
+        table: {
+          ...table,
+          description: tableDescription,
+        },
+        schemaSummary,
+      });
 
       return {
         itemType: 'table' as const,
@@ -50,6 +66,7 @@ export function buildEmbeddedContextItems(
           schemaName: table.schemaName,
           schemaSummary,
           tableDescription,
+          ...getNormalizedTableEmbeddingMetadata(table),
         }),
       };
     });
@@ -57,6 +74,6 @@ export function buildEmbeddedContextItems(
   return [...schemaItems, ...tableItems];
 }
 
-function hashContextItem(payload: Record<string, string>): string {
+function hashContextItem(payload: Record<string, unknown>): string {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }

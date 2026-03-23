@@ -1,3 +1,4 @@
+import { buildRichSchemaContextText } from '@common/data/schema-context-render.util';
 import type { SchemaContextTable, SchemaSummary } from '@common/types';
 
 import { REPORT_GENERATOR_APP, REPORT_GENERATOR_ROUTE } from './monitoring.constants';
@@ -83,54 +84,10 @@ export function buildPhoenixEvalSchemaContextText({
   availableTables,
   schemaSummaries,
 }: BuildPhoenixEvalSchemaContextArgs): string {
-  const schemaSummaryLines = schemaSummaries
-    .slice()
-    .sort((left, right) => left.schemaName.localeCompare(right.schemaName))
-    .map((schemaSummary) => `- ${schemaSummary.schemaName}: ${schemaSummary.summary}`);
-
-  const tableLines = availableTables
-    .slice()
-    .sort((left, right) => left.tableFqn.localeCompare(right.tableFqn))
-    .map((table) => {
-      const sortedColumns = [...table.columns]
-        .sort((left, right) => left.localeCompare(right))
-        .map(
-          (columnName) =>
-            `${formatSqlIdentifier(columnName)}: ${table.columnTypes[columnName] ?? 'unknown'}`,
-        )
-        .join(', ');
-      const categoricalHintEntries = Object.entries(table.categoricalValueHints ?? {})
-        .sort((left, right) => left[0].localeCompare(right[0]))
-        .map(([columnName, values]) => {
-          const renderedValues = Array.from(
-            new Set(values.map((value) => value.trim()).filter((value) => value.length > 0)),
-          )
-            .sort((left, right) => left.localeCompare(right))
-            .join(' | ');
-
-          return renderedValues
-            ? `${formatSqlIdentifier(columnName)}=[${renderedValues}]`
-            : null;
-        })
-        .filter((entry): entry is string => Boolean(entry))
-        .join(', ');
-
-      return [
-        `- ${table.tableFqn}`,
-        `  Description: ${table.description || 'No description provided.'}`,
-        `  Columns: ${sortedColumns || 'none'}`,
-        ...(categoricalHintEntries
-          ? [`  Categorical value hints: ${categoricalHintEntries}`]
-          : []),
-      ].join('\n');
-    });
-
-  return [
-    'Selected schema summaries:',
-    ...(schemaSummaryLines.length ? schemaSummaryLines : ['- none']),
-    'Selected tables:',
-    ...(tableLines.length ? tableLines : ['- none']),
-  ].join('\n');
+  return buildRichSchemaContextText({
+    availableTables,
+    schemaSummaries,
+  });
 }
 
 export function buildPhoenixEvalSpanAttributes(
@@ -208,10 +165,4 @@ export function createBasePhoenixEvalRecord(
 function normalizeOptionalText(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
-}
-
-function formatSqlIdentifier(identifier: string): string {
-  return /^[a-z_][a-z0-9_]*$/.test(identifier)
-    ? identifier
-    : `"${identifier.replace(/"/g, '""')}"`;
 }

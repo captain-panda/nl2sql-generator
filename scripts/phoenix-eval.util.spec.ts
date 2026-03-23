@@ -48,6 +48,31 @@ describe('phoenix-eval util', () => {
     });
   });
 
+  it('customizes SQL-based Phoenix evaluator prompts to ignore a trailing LIMIT 1000 guardrail', () => {
+    const evaluators = createPhoenixEvaluatorSuite(openai('gpt-4.1-mini'));
+    const faithfulnessPrompt = (evaluators.faithfulness as any).promptTemplate[0].content;
+    const hallucinationPrompt = (evaluators.hallucination as any).promptTemplate[0].content;
+
+    expect(faithfulnessPrompt).toContain(
+      'if the response is unfaithful to the facts.',
+    );
+    expect(faithfulnessPrompt).toContain(
+      'trailing `LIMIT 1000` added solely as a safety cap',
+    );
+    expect(faithfulnessPrompt).toContain(
+      "either 'faithful' or 'unfaithful'",
+    );
+    expect(hallucinationPrompt).toContain(
+      'if the response is hallucinated.',
+    );
+    expect(hallucinationPrompt).toContain(
+      'trailing `LIMIT 1000` added solely as a safety cap',
+    );
+    expect(hallucinationPrompt).toContain(
+      "either 'factual' or 'hallucinated'",
+    );
+  });
+
   it('extracts canonical eval records from traced Phoenix spans', () => {
     const record = extractPhoenixEvalRecord({
       name: PHOENIX_EVAL_SPAN_NAME,

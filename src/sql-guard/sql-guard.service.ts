@@ -11,6 +11,11 @@ interface TableReference {
   table: SchemaContextTable;
 }
 
+interface TableScope {
+  tableReferences: TableReference[];
+  scopeAliases: Set<string>;
+}
+
 @Injectable()
 export class SqlGuardService {
   private readonly parser = new Parser();
@@ -144,7 +149,11 @@ export class SqlGuardService {
       }
     }
 
-    const tableReferences = this.getTableReferences(statement, availableTableMap, cteNames);
+    const { tableReferences, scopeAliases } = this.getTableScope(
+      statement,
+      availableTableMap,
+      cteNames,
+    );
     const selectAliases = this.getSelectAliases(statement);
 
     this.walkAst(statement, (node) => {
@@ -167,6 +176,7 @@ export class SqlGuardService {
         rawColumnName,
         rawTableName,
         tableReferences,
+        scopeAliases,
         selectAliases,
       );
 
@@ -191,6 +201,7 @@ export class SqlGuardService {
     rawColumnName: string,
     rawTableName: string | null,
     tableReferences: TableReference[],
+    scopeAliases: Set<string>,
     selectAliases: Set<string>,
   ): string | null {
     if (!rawTableName && selectAliases.has(rawColumnName.toLowerCase())) {
@@ -198,43 +209,61 @@ export class SqlGuardService {
     }
 
     if (rawTableName) {
+      const normalizedTableName = rawTableName.toLowerCase();
       const tableReference = tableReferences.find(
-        (reference) => reference.alias === rawTableName.toLowerCase(),
+        (reference) => reference.alias === normalizedTableName,
       );
 
-      if (!tableReference) {
+      if (tableReference) {
+        return this.findMatchingColumnName(
+          tableReference.table,
+          rawColumnName,
+          `${ERROR_CODES.SQL_UNKNOWN_COLUMN}:${tableReference.table.tableFqn}.${rawColumnName}`,
+        );
+      }
+
+      if (scopeAliases.has(normalizedTableName)) {
         return null;
       }
 
-      return this.findMatchingColumnName(
-        tableReference.table,
-        rawColumnName,
-        `${ERROR_CODES.SQL_UNKNOWN_COLUMN}:${tableReference.table.tableFqn}.${rawColumnName}`,
-      );
+      throw new Error(`${ERROR_CODES.SQL_UNKNOWN_COLUMN}:${rawTableName}.${rawColumnName}`);
     }
 
-    const matchingColumns = tableReferences
-      .map((reference) => ({
-        table: reference.table,
-        columnName: reference.table.columns.find(
-          (columnName) => columnName.toLowerCase() === rawColumnName.toLowerCase(),
-        ),
-      }))
-      .filter(
-        (
-          match,
-        ): match is {
-          table: SchemaContextTable;
-          columnName: string;
-        } => Boolean(match.columnName),
+    const matchingColumnsByTable = new Map<
+      string,
+      { table: SchemaContextTable; columnName: string }
+    >();
+    for (const reference of tableReferences) {
+      if (matchingColumnsByTable.has(reference.table.tableFqn)) {
+        continue;
+      }
+
+      const columnName = reference.table.columns.find(
+        (candidate) => candidate.toLowerCase() === rawColumnName.toLowerCase(),
       );
+      if (!columnName) {
+        continue;
+      }
+
+      matchingColumnsByTable.set(reference.table.tableFqn, {
+        table: reference.table,
+        columnName,
+      });
+    }
+    const matchingColumns = Array.from(matchingColumnsByTable.values());
 
     if (!matchingColumns.length) {
       throw new Error(`${ERROR_CODES.SQL_UNKNOWN_COLUMN}:${rawColumnName}`);
     }
 
     if (matchingColumns.length > 1) {
-      return null;
+      const matchingTableList = matchingColumns
+        .map((match) => match.table.tableFqn)
+        .sort((left, right) => left.localeCompare(right))
+        .join(', ');
+      throw new Error(
+        `${ERROR_CODES.SQL_UNKNOWN_COLUMN}:ambiguous unqualified column reference "${rawColumnName}" across ${matchingTableList}`,
+      );
     }
 
     return matchingColumns[0].columnName;
@@ -256,12 +285,13 @@ export class SqlGuardService {
     return matchedColumn;
   }
 
-  private getTableReferences(
+  private getTableScope(
     statement: any,
     availableTableMap: Map<string, SchemaContextTable>,
     cteNames: Set<string>,
-  ): TableReference[] {
+  ): TableScope {
     const references: TableReference[] = [];
+    const scopeAliases = new Set<string>();
     const fromClause = Array.isArray(statement.from) ? statement.from : [];
 
     for (const entry of fromClause) {
@@ -276,9 +306,16 @@ export class SqlGuardService {
       const aliasName =
         typeof entry.as === 'string' && entry.as
           ? entry.as.toLowerCase()
-          : tableName;
+          : null;
 
-      if (!tableName || !aliasName) {
+      if (tableName) {
+        scopeAliases.add(tableName);
+      }
+      if (aliasName) {
+        scopeAliases.add(aliasName);
+      }
+
+      if (!tableName) {
         continue;
       }
 
@@ -295,11 +332,16 @@ export class SqlGuardService {
         continue;
       }
 
-      references.push({ alias: aliasName, table });
       references.push({ alias: tableName, table });
+      if (aliasName && aliasName !== tableName) {
+        references.push({ alias: aliasName, table });
+      }
     }
 
-    return references;
+    return {
+      tableReferences: references,
+      scopeAliases,
+    };
   }
 
   private getSelectAliases(statement: any): Set<string> {

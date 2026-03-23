@@ -102,7 +102,7 @@ describe('AgentService', () => {
         OPENAI_API_KEY: 'test-key',
         OPENAI_MODEL: 'gpt-4.1-mini',
         OPENAI_RESPONSES_STORE: false,
-        OPENAI_PROMPT_VERSION: 'agent_sql_v1',
+        OPENAI_PROMPT_VERSION: 'agent_sql_v2',
         ...overrides?.config,
       },
     };
@@ -157,7 +157,7 @@ describe('AgentService', () => {
     expect(payload.metadata).toEqual({
       app: 'nl2sql-report-generator',
       route: 'v1_reports',
-      prompt_version: 'agent_sql_v1',
+      prompt_version: 'agent_sql_v2',
     });
     expect(payload.text.format.name).toBe('agent_sql_output');
     expect(systemPrompt).toContain(
@@ -178,10 +178,25 @@ describe('AgentService', () => {
     expect(systemPrompt).toContain(
       'When the user specifies an explicit time, preserve that exact time in the predicate.',
     );
+    expect(systemPrompt).toContain(
+      'Copy table and column names verbatim from the provided schema context.',
+    );
+    expect(systemPrompt).toContain(
+      'Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
+    );
+    expect(systemPrompt).toContain(
+      'Prefer the Exact column map below over prose when selecting identifiers.',
+    );
     expect(systemPrompt).toContain('Selected schema summaries:');
     expect(systemPrompt).toContain(
       '- spider_meta: Spider benchmark metadata and split-specific NL↔SQL examples.',
     );
+    expect(systemPrompt).toContain('Selected tables:');
+    expect(systemPrompt).toContain('- spider_meta.child');
+    expect(systemPrompt).toContain('  Description: Child table.');
+    expect(systemPrompt).toContain('  Columns: parent_id: integer, parent_seq: integer');
+    expect(systemPrompt).toContain('- spider_meta.parent');
+    expect(systemPrompt).toContain('  Columns: id: integer, seq: integer');
     expect(systemPrompt).toContain('Date-only fields:');
     expect(systemPrompt).toContain('Date-and-time fields:');
     expect(systemPrompt).toContain('- none');
@@ -194,6 +209,10 @@ describe('AgentService', () => {
     expect(systemPrompt).toContain('"exclusionConstraints"');
     expect(systemPrompt).toContain('"notNullColumns"');
     expect(systemPrompt).toContain('"defaultExpressions"');
+    expect(systemPrompt).toContain('Exact column map (copy identifiers verbatim from here):');
+    expect(systemPrompt).toContain('"spider_meta.child": [');
+    expect(systemPrompt).toContain('"parent_id"');
+    expect(systemPrompt).toContain('"parent_seq"');
     expect(systemPrompt).toContain(
       'When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
     );
@@ -300,10 +319,57 @@ describe('AgentService', () => {
     });
 
     const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
-    expect(systemPrompt).toContain('public.customer (id, "partnerId")');
+    expect(systemPrompt).toContain('- public.customer');
+    expect(systemPrompt).toContain('  Columns: id: integer, "partnerId": uuid');
     expect(systemPrompt).toContain(
-      'If a column name contains uppercase letters or other special characters, preserve it exactly and wrap it in double quotes.',
+      'If a column name contains uppercase letters or other special characters, always emit it double-quoted exactly as shown.',
     );
+    expect(systemPrompt).toContain('Exact column map (copy identifiers verbatim from here):');
+    expect(systemPrompt).toContain('"public.customer": [');
+    expect(systemPrompt).toContain('"partnerId"');
+  });
+
+  it('includes categorical value hints in the system prompt context', async () => {
+    const { service, responsesParse } = createService();
+
+    await service.generateSql({
+      ...baseInput,
+      availableTables: [
+        {
+          tableFqn: 'public.customer',
+          schemaName: 'public',
+          tableName: 'customer',
+          description: 'Customer table.',
+          columns: ['id', 'status'],
+          columnTypes: {
+            id: 'integer',
+            status: 'text',
+          } as Record<string, string>,
+          categoricalValueHints: {
+            status: ['INACTIVE', 'ACTIVE'],
+          },
+        },
+      ],
+      primaryKeys: [],
+      foreignKeys: [],
+      uniqueKeys: [],
+      checkConstraints: [],
+      exclusionConstraints: [],
+      columnRules: [],
+      schemaSummaries: [
+        {
+          schemaName: 'public',
+          summary: 'Customer and partner operational data.',
+        },
+      ],
+    });
+
+    const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
+    expect(systemPrompt).toContain('  Columns: id: integer, status: text');
+    expect(systemPrompt).toContain(
+      '  Categorical value hints: status=[ACTIVE | INACTIVE]',
+    );
+    expect(systemPrompt).toContain('Constraint context (machine-readable, scoped to selected tables):');
   });
 
   it('retries once with deterministic violation feedback and returns retry SQL when fixed', async () => {
