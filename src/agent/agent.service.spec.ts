@@ -88,10 +88,74 @@ describe('AgentService', () => {
     ],
   };
 
+  function createIntentPlan(
+    overrides?: Partial<{
+      intentSummary: string;
+      selectedTables: string[];
+      joins: Array<{
+        fromTableFqn: string;
+        toTableFqn: string;
+        fromColumns: string[];
+        toColumns: string[];
+        joinType: string;
+      }>;
+      dimensions: Array<{ tableFqn: string; columnName: string; alias: string }>;
+      metrics: Array<{
+        aggregate: string;
+        tableFqn?: string;
+        columnName?: string;
+        alias: string;
+      }>;
+      filters: Array<{
+        tableFqn: string;
+        columnName: string;
+        operator: string;
+        value?: unknown;
+        values?: unknown[];
+        start?: unknown;
+        end?: unknown;
+      }>;
+      groupBy: Array<{ tableFqn: string; columnName: string }>;
+      orderBy: Array<{ alias: string; direction: string }>;
+      limit: number | null;
+      ambiguities: string[];
+    }>,
+  ): Record<string, unknown> {
+    return {
+      intentSummary: 'Join child rows with parent rows.',
+      selectedTables: ['spider_meta.child', 'spider_meta.parent'],
+      joins: [
+        {
+          fromTableFqn: 'spider_meta.child',
+          toTableFqn: 'spider_meta.parent',
+          fromColumns: ['parent_id', 'parent_seq'],
+          toColumns: ['id', 'seq'],
+          joinType: 'inner',
+        },
+      ],
+      dimensions: [
+        {
+          tableFqn: 'spider_meta.child',
+          columnName: 'parent_id',
+          alias: 'parent_id',
+        },
+      ],
+      metrics: [],
+      filters: [],
+      groupBy: [],
+      orderBy: [],
+      limit: null,
+      ambiguities: [],
+      ...overrides,
+    };
+  }
+
   function createService(overrides?: {
     responsesParse?: jest.Mock;
     checkSql?: jest.Mock;
     config?: Record<string, unknown>;
+    intentPlanOutput?: Record<string, unknown>;
+    sqlOutput?: { sql: string; summary?: string | null };
   }): {
     service: AgentService;
     responsesParse: jest.Mock;
@@ -113,12 +177,17 @@ describe('AgentService', () => {
 
     const responsesParse =
       overrides?.responsesParse ??
-      jest.fn().mockResolvedValue({
-        output_parsed: {
-          sql: 'SELECT 1',
-          summary: 'Health check query.',
-        },
-      });
+      jest
+        .fn()
+        .mockResolvedValueOnce({
+          output_parsed: overrides?.intentPlanOutput ?? createIntentPlan(),
+        })
+        .mockResolvedValueOnce({
+          output_parsed: overrides?.sqlOutput ?? {
+            sql: 'SELECT 1',
+            summary: 'Health check query.',
+          },
+        });
 
     (service as any).openai = {
       responses: {
@@ -133,7 +202,7 @@ describe('AgentService', () => {
     };
   }
 
-  it('includes full compact constraint context in the system prompt', async () => {
+  it('plans intent first and then generates SQL with full constraint context and a binding validated plan', async () => {
     const { service, responsesParse, checkSql } = createService();
 
     const result = await service.generateSql(baseInput);
@@ -142,84 +211,107 @@ describe('AgentService', () => {
       sql: 'SELECT 1',
       summary: 'Health check query.',
     });
-    expect(responsesParse).toHaveBeenCalledTimes(1);
+    expect(responsesParse).toHaveBeenCalledTimes(2);
     expect(checkSql).toHaveBeenCalledWith(
       'SELECT 1',
       baseInput.foreignKeys,
       baseInput.availableTables,
     );
 
-    const payload = responsesParse.mock.calls[0][0];
-    const systemPrompt = payload.instructions as string;
-    expect(payload.input).toContain('Report title: Join report');
-    expect(payload.input).toContain('User question: Show child rows joined with parent rows');
-    expect(payload.store).toBe(false);
-    expect(payload.metadata).toEqual({
+    const plannerPayload = responsesParse.mock.calls[0][0];
+    const plannerPrompt = plannerPayload.instructions as string;
+    expect(plannerPayload.input).toContain('Report title: Join report');
+    expect(plannerPayload.input).toContain(
+      'User question: Show child rows joined with parent rows',
+    );
+    expect(plannerPayload.store).toBe(false);
+    expect(plannerPayload.metadata).toBeUndefined();
+    expect(plannerPayload.text.format.name).toBe('agent_intent_plan');
+    expect(plannerPrompt).toContain('Do not generate SQL.');
+    expect(plannerPrompt).toContain(
+      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
+    );
+    expect(plannerPrompt).toContain(
+      'Do not expect the user to mention SQL syntax or database type names in the request.',
+    );
+    expect(plannerPrompt).toContain(
+      'Never add date, time, or period filters unless the user explicitly requests them.',
+    );
+    expect(plannerPrompt).toContain(
+      'When the user specifies a calendar date without a time and the chosen field stores both date and time, treat that request as covering the full business day.',
+    );
+    expect(plannerPrompt).toContain(
+      "For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
+    );
+    expect(plannerPrompt).toContain(
+      'When the user specifies an explicit time, preserve that exact time in the planned predicate.',
+    );
+    expect(plannerPrompt).toContain(
+      'Copy table and column names verbatim from the provided schema context.',
+    );
+    expect(plannerPrompt).toContain(
+      'Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
+    );
+    expect(plannerPrompt).toContain(
+      'Prefer the Exact column map below over prose when selecting identifiers.',
+    );
+    expect(plannerPrompt).toContain('Selected schema summaries:');
+    expect(plannerPrompt).toContain(
+      '- spider_meta: Spider benchmark metadata and split-specific NL↔SQL examples.',
+    );
+    expect(plannerPrompt).toContain('Selected tables:');
+    expect(plannerPrompt).toContain('- spider_meta.child');
+    expect(plannerPrompt).toContain('  Description: Child table.');
+    expect(plannerPrompt).toContain('  Columns: parent_id: integer, parent_seq: integer');
+    expect(plannerPrompt).toContain('- spider_meta.parent');
+    expect(plannerPrompt).toContain('  Columns: id: integer, seq: integer');
+    expect(plannerPrompt).toContain('Date-only fields:');
+    expect(plannerPrompt).toContain('Date-and-time fields:');
+    expect(plannerPrompt).toContain('- none');
+    expect(plannerPrompt).toContain(
+      'Constraint context (machine-readable, scoped to selected tables):',
+    );
+    expect(plannerPrompt).toContain('"spider_meta.child"');
+    expect(plannerPrompt).toContain('"primaryKeys"');
+    expect(plannerPrompt).toContain('"foreignKeysOutgoing"');
+    expect(plannerPrompt).toContain('"uniqueKeys"');
+    expect(plannerPrompt).toContain('"checkConstraints"');
+    expect(plannerPrompt).toContain('"exclusionConstraints"');
+    expect(plannerPrompt).toContain('"notNullColumns"');
+    expect(plannerPrompt).toContain('"defaultExpressions"');
+    expect(plannerPrompt).toContain('Exact column map (copy identifiers verbatim from here):');
+    expect(plannerPrompt).toContain('"spider_meta.child": [');
+    expect(plannerPrompt).toContain('"parent_id"');
+    expect(plannerPrompt).toContain('"parent_seq"');
+    expect(plannerPrompt).toContain(
+      'Use the provided foreign-key mappings when joins are required.',
+    );
+
+    const sqlPayload = responsesParse.mock.calls[1][0];
+    expect(sqlPayload.store).toBe(false);
+    expect(sqlPayload.metadata).toEqual({
       app: 'nl2sql-report-generator',
       route: 'v1_reports',
       prompt_version: 'agent_sql_v2',
     });
-    expect(payload.text.format.name).toBe('agent_sql_output');
-    expect(systemPrompt).toContain(
-      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
+    expect(sqlPayload.text.format.name).toBe('agent_sql_output');
+    expect(sqlPayload.instructions).toContain('The validated intent plan is binding.');
+    expect(sqlPayload.instructions).toContain(
+      'Do not deviate from selectedTables, joins, filters, groupBy, orderBy, limit, or output grain.',
     );
-    expect(systemPrompt).toContain(
-      'Do not expect the user to mention SQL syntax or database type names in the request.',
-    );
-    expect(systemPrompt).toContain(
-      'Never add date, time, or period filters unless the user explicitly requests them.',
-    );
-    expect(systemPrompt).toContain(
-      'When the user specifies a calendar date without a time and the chosen field stores both date and time, treat that request as covering the full business day.',
-    );
-    expect(systemPrompt).toContain(
-      "For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
-    );
-    expect(systemPrompt).toContain(
-      'When the user specifies an explicit time, preserve that exact time in the predicate.',
-    );
-    expect(systemPrompt).toContain(
-      'Copy table and column names verbatim from the provided schema context.',
-    );
-    expect(systemPrompt).toContain(
-      'Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
-    );
-    expect(systemPrompt).toContain(
-      'Prefer the Exact column map below over prose when selecting identifiers.',
-    );
-    expect(systemPrompt).toContain('Selected schema summaries:');
-    expect(systemPrompt).toContain(
-      '- spider_meta: Spider benchmark metadata and split-specific NL↔SQL examples.',
-    );
-    expect(systemPrompt).toContain('Selected tables:');
-    expect(systemPrompt).toContain('- spider_meta.child');
-    expect(systemPrompt).toContain('  Description: Child table.');
-    expect(systemPrompt).toContain('  Columns: parent_id: integer, parent_seq: integer');
-    expect(systemPrompt).toContain('- spider_meta.parent');
-    expect(systemPrompt).toContain('  Columns: id: integer, seq: integer');
-    expect(systemPrompt).toContain('Date-only fields:');
-    expect(systemPrompt).toContain('Date-and-time fields:');
-    expect(systemPrompt).toContain('- none');
-    expect(systemPrompt).toContain('Constraint context (machine-readable, scoped to selected tables):');
-    expect(systemPrompt).toContain('"spider_meta.child"');
-    expect(systemPrompt).toContain('"primaryKeys"');
-    expect(systemPrompt).toContain('"foreignKeysOutgoing"');
-    expect(systemPrompt).toContain('"uniqueKeys"');
-    expect(systemPrompt).toContain('"checkConstraints"');
-    expect(systemPrompt).toContain('"exclusionConstraints"');
-    expect(systemPrompt).toContain('"notNullColumns"');
-    expect(systemPrompt).toContain('"defaultExpressions"');
-    expect(systemPrompt).toContain('Exact column map (copy identifiers verbatim from here):');
-    expect(systemPrompt).toContain('"spider_meta.child": [');
-    expect(systemPrompt).toContain('"parent_id"');
-    expect(systemPrompt).toContain('"parent_seq"');
-    expect(systemPrompt).toContain(
-      'When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
-    );
+    expect(sqlPayload.input).toContain('Validated intent plan (JSON):');
+    expect(sqlPayload.input).toContain('"selectedTables": [');
+    expect(sqlPayload.input).toContain('"spider_meta.child"');
+    expect(sqlPayload.input).toContain('Do not deviate from the validated intent plan.');
   });
 
-  it('lists date-only and date-and-time fields in the system prompt', async () => {
-    const { service, responsesParse, checkSql } = createService();
+  it('lists date-only and date-and-time fields in the planner prompt', async () => {
+    const { service, responsesParse, checkSql } = createService({
+      intentPlanOutput: createIntentPlan({
+        selectedTables: ['spider_meta.child'],
+        joins: [],
+      }),
+    });
 
     await service.generateSql({
       ...baseInput,
@@ -242,11 +334,11 @@ describe('AgentService', () => {
       ],
     });
 
-    const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
-    expect(systemPrompt).toContain('Date-only fields:');
-    expect(systemPrompt).toContain('- spider_meta.child.business_date');
-    expect(systemPrompt).toContain('Date-and-time fields:');
-    expect(systemPrompt).toContain('- spider_meta.child.created_at');
+    const plannerPrompt = responsesParse.mock.calls[0][0].instructions as string;
+    expect(plannerPrompt).toContain('Date-only fields:');
+    expect(plannerPrompt).toContain('- spider_meta.child.business_date');
+    expect(plannerPrompt).toContain('Date-and-time fields:');
+    expect(plannerPrompt).toContain('- spider_meta.child.created_at');
     expect(checkSql).toHaveBeenCalledWith(
       'SELECT 1',
       baseInput.foreignKeys,
@@ -254,7 +346,7 @@ describe('AgentService', () => {
     );
   });
 
-  it('forwards env-controlled response storage metadata including git sha', async () => {
+  it('stores only the SQL-stage response metadata when response storage is enabled', async () => {
     const originalGitSha = process.env.GIT_SHA;
     process.env.GIT_SHA = 'abc123';
 
@@ -269,6 +361,10 @@ describe('AgentService', () => {
       await service.generateSql(baseInput);
 
       expect(responsesParse.mock.calls[0][0]).toMatchObject({
+        store: false,
+      });
+      expect(responsesParse.mock.calls[0][0].metadata).toBeUndefined();
+      expect(responsesParse.mock.calls[1][0]).toMatchObject({
         store: true,
         metadata: {
           app: 'nl2sql-report-generator',
@@ -286,8 +382,20 @@ describe('AgentService', () => {
     }
   });
 
-  it('quotes mixed-case identifiers in the system prompt context', async () => {
-    const { service, responsesParse } = createService();
+  it('quotes mixed-case identifiers in the planner prompt context', async () => {
+    const { service, responsesParse } = createService({
+      intentPlanOutput: createIntentPlan({
+        selectedTables: ['public.customer'],
+        joins: [],
+        dimensions: [
+          {
+            tableFqn: 'public.customer',
+            columnName: 'partnerId',
+            alias: 'partnerId',
+          },
+        ],
+      }),
+    });
 
     await service.generateSql({
       ...baseInput,
@@ -318,19 +426,31 @@ describe('AgentService', () => {
       ],
     });
 
-    const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
-    expect(systemPrompt).toContain('- public.customer');
-    expect(systemPrompt).toContain('  Columns: id: integer, "partnerId": uuid');
-    expect(systemPrompt).toContain(
-      'If a column name contains uppercase letters or other special characters, always emit it double-quoted exactly as shown.',
+    const plannerPrompt = responsesParse.mock.calls[0][0].instructions as string;
+    expect(plannerPrompt).toContain('- public.customer');
+    expect(plannerPrompt).toContain('  Columns: id: integer, "partnerId": uuid');
+    expect(plannerPrompt).toContain(
+      'If a column name contains uppercase letters or other special characters, preserve it exactly as shown.',
     );
-    expect(systemPrompt).toContain('Exact column map (copy identifiers verbatim from here):');
-    expect(systemPrompt).toContain('"public.customer": [');
-    expect(systemPrompt).toContain('"partnerId"');
+    expect(plannerPrompt).toContain('Exact column map (copy identifiers verbatim from here):');
+    expect(plannerPrompt).toContain('"public.customer": [');
+    expect(plannerPrompt).toContain('"partnerId"');
   });
 
-  it('includes categorical value hints in the system prompt context', async () => {
-    const { service, responsesParse } = createService();
+  it('includes categorical value hints in the planner prompt context', async () => {
+    const { service, responsesParse } = createService({
+      intentPlanOutput: createIntentPlan({
+        selectedTables: ['public.customer'],
+        joins: [],
+        dimensions: [
+          {
+            tableFqn: 'public.customer',
+            columnName: 'status',
+            alias: 'status',
+          },
+        ],
+      }),
+    });
 
     await service.generateSql({
       ...baseInput,
@@ -364,17 +484,23 @@ describe('AgentService', () => {
       ],
     });
 
-    const systemPrompt = responsesParse.mock.calls[0][0].instructions as string;
-    expect(systemPrompt).toContain('  Columns: id: integer, status: text');
-    expect(systemPrompt).toContain(
+    const plannerPrompt = responsesParse.mock.calls[0][0].instructions as string;
+    expect(plannerPrompt).toContain('  Columns: id: integer, status: text');
+    expect(plannerPrompt).toContain(
       '  Categorical value hints: status=[ACTIVE | INACTIVE]',
     );
-    expect(systemPrompt).toContain('Constraint context (machine-readable, scoped to selected tables):');
+    expect(plannerPrompt).toContain(
+      'Constraint context (machine-readable, scoped to selected tables):',
+    );
   });
 
-  it('retries once with deterministic violation feedback and returns retry SQL when fixed', async () => {
+  it('retries SQL generation only and reuses the original validated intent plan when constraint checks fail', async () => {
+    const intentPlan = createIntentPlan();
     const responsesParse = jest
       .fn()
+      .mockResolvedValueOnce({
+        output_parsed: intentPlan,
+      })
       .mockResolvedValueOnce({
         output_parsed: {
           sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id',
@@ -402,21 +528,39 @@ describe('AgentService', () => {
 
     const result = await service.generateSql(baseInput);
 
-    expect(responsesParse).toHaveBeenCalledTimes(2);
-    expect(checkSql).toHaveBeenCalledTimes(2);
     expect(result).toEqual({
       sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
       summary: 'Fixed composite join.',
     });
+    expect(responsesParse).toHaveBeenCalledTimes(3);
+    expect(
+      responsesParse.mock.calls.map((call) => call[0].text.format.name),
+    ).toEqual(['agent_intent_plan', 'agent_sql_output', 'agent_sql_output']);
+    expect(checkSql).toHaveBeenCalledTimes(2);
 
-    const retryUserPrompt = responsesParse.mock.calls[1][0].input as string;
-    expect(retryUserPrompt).toContain('The previous SQL failed deterministic constraint checks.');
-    expect(retryUserPrompt).toContain('[FK_COMPOSITE_PARTIAL_JOIN] Composite FK missing one key pair.');
+    const initialSqlPrompt = responsesParse.mock.calls[1][0].input as string;
+    const retrySqlPrompt = responsesParse.mock.calls[2][0].input as string;
+    expect(initialSqlPrompt).toContain('Validated intent plan (JSON):');
+    expect(initialSqlPrompt).toContain('"spider_meta.child"');
+    expect(retrySqlPrompt).toContain('Validated intent plan (JSON):');
+    expect(retrySqlPrompt).toContain('"spider_meta.child"');
+    expect(retrySqlPrompt).toContain(
+      'The previous SQL failed deterministic constraint checks.',
+    );
+    expect(retrySqlPrompt).toContain(
+      '[FK_COMPOSITE_PARTIAL_JOIN] Composite FK missing one key pair.',
+    );
+    expect(retrySqlPrompt).toContain(
+      'Regenerate SQL that fixes every violation without changing the validated intent plan.',
+    );
   });
 
-  it('throws SQL constraint violation when violations persist after retry', async () => {
+  it('throws SQL constraint violation when violations persist after the SQL-only retry', async () => {
     const responsesParse = jest
       .fn()
+      .mockResolvedValueOnce({
+        output_parsed: createIntentPlan(),
+      })
       .mockResolvedValueOnce({
         output_parsed: {
           sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.seq',
@@ -451,16 +595,99 @@ describe('AgentService', () => {
       /^SQL_CONSTRAINT_VIOLATION:/,
     );
 
-    expect(responsesParse).toHaveBeenCalledTimes(2);
+    expect(responsesParse).toHaveBeenCalledTimes(3);
     expect(checkSql).toHaveBeenCalledTimes(2);
   });
 
-  it('throws when the Responses API does not return parsed output', async () => {
+  it('fails when the intent plan references an unknown selected table', async () => {
+    const responsesParse = jest.fn().mockResolvedValueOnce({
+      output_parsed: createIntentPlan({
+        selectedTables: ['spider_meta.missing'],
+        joins: [],
+        dimensions: [
+          {
+            tableFqn: 'spider_meta.missing',
+            columnName: 'id',
+            alias: 'id',
+          },
+        ],
+      }),
+    });
+    const { service, checkSql } = createService({ responsesParse });
+
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      'Failed to generate SQL: Invalid intent plan: selectedTables contains unknown table "spider_meta.missing".',
+    );
+
+    expect(responsesParse).toHaveBeenCalledTimes(1);
+    expect(checkSql).not.toHaveBeenCalled();
+  });
+
+  it('fails when the intent plan references an unknown column', async () => {
+    const responsesParse = jest.fn().mockResolvedValueOnce({
+      output_parsed: createIntentPlan({
+        dimensions: [
+          {
+            tableFqn: 'spider_meta.child',
+            columnName: 'missing_column',
+            alias: 'missing_column',
+          },
+        ],
+      }),
+    });
+    const { service, checkSql } = createService({ responsesParse });
+
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      'Failed to generate SQL: Invalid intent plan: dimension references unknown column "spider_meta.child.missing_column".',
+    );
+
+    expect(responsesParse).toHaveBeenCalledTimes(1);
+    expect(checkSql).not.toHaveBeenCalled();
+  });
+
+  it('fails when the intent plan orderBy alias does not resolve to a planned output', async () => {
+    const responsesParse = jest.fn().mockResolvedValueOnce({
+      output_parsed: createIntentPlan({
+        orderBy: [
+          {
+            alias: 'unknown_alias',
+            direction: 'desc',
+          },
+        ],
+      }),
+    });
+    const { service, checkSql } = createService({ responsesParse });
+
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      'Failed to generate SQL: Invalid intent plan: orderBy.alias references unknown output alias "unknown_alias".',
+    );
+
+    expect(responsesParse).toHaveBeenCalledTimes(1);
+    expect(checkSql).not.toHaveBeenCalled();
+  });
+
+  it('throws when the planner response does not return parsed output', async () => {
     const { service } = createService({
-      responsesParse: jest.fn().mockResolvedValue({
+      responsesParse: jest.fn().mockResolvedValueOnce({
         output_parsed: null,
       }),
     });
+
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      'Failed to generate SQL: OpenAI response did not contain parsed output.',
+    );
+  });
+
+  it('throws when the SQL-stage response does not return parsed output', async () => {
+    const responsesParse = jest
+      .fn()
+      .mockResolvedValueOnce({
+        output_parsed: createIntentPlan(),
+      })
+      .mockResolvedValueOnce({
+        output_parsed: null,
+      });
+    const { service } = createService({ responsesParse });
 
     await expect(service.generateSql(baseInput)).rejects.toThrow(
       'Failed to generate SQL: OpenAI response did not contain parsed output.',

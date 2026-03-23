@@ -25,6 +25,91 @@ import { getErrorMessage } from '@common/utils';
 import { SqlConstraintCheckService, SqlConstraintViolation } from './sql-constraint-check.service';
 import { buildResponseStorageMetadata } from '../../scripts/monitoring-eval.util';
 
+const agentIntentPlanJoinTypeSchema = z.enum(['inner', 'left', 'right', 'full']);
+const agentIntentPlanOrderDirectionSchema = z.enum(['asc', 'desc']);
+const agentIntentPlanScalarSchema = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+]);
+
+const agentIntentPlanSchema = z
+  .object({
+    intentSummary: z.string().trim().min(1),
+    selectedTables: z.array(z.string().trim().min(1)).min(1),
+    joins: z.array(
+      z
+        .object({
+          fromTableFqn: z.string().trim().min(1),
+          toTableFqn: z.string().trim().min(1),
+          fromColumns: z.array(z.string().trim().min(1)),
+          toColumns: z.array(z.string().trim().min(1)),
+          joinType: z
+            .string()
+            .trim()
+            .transform((value) => value.toLowerCase())
+            .pipe(agentIntentPlanJoinTypeSchema),
+        })
+        .strict(),
+    ),
+    dimensions: z.array(
+      z
+        .object({
+          tableFqn: z.string().trim().min(1),
+          columnName: z.string().trim().min(1),
+          alias: z.string().trim().min(1),
+        })
+        .strict(),
+    ),
+    metrics: z.array(
+      z
+        .object({
+          aggregate: z.string().trim().min(1),
+          tableFqn: z.string().trim().min(1).nullable(),
+          columnName: z.string().trim().min(1).nullable(),
+          alias: z.string().trim().min(1),
+        })
+        .strict(),
+    ),
+    filters: z.array(
+      z
+        .object({
+          tableFqn: z.string().trim().min(1),
+          columnName: z.string().trim().min(1),
+          operator: z.string().trim().min(1),
+          value: agentIntentPlanScalarSchema.nullable(),
+          values: z.array(agentIntentPlanScalarSchema).nullable(),
+          start: agentIntentPlanScalarSchema.nullable(),
+          end: agentIntentPlanScalarSchema.nullable(),
+        })
+        .strict(),
+    ),
+    groupBy: z.array(
+      z
+        .object({
+          tableFqn: z.string().trim().min(1),
+          columnName: z.string().trim().min(1),
+        })
+        .strict(),
+    ),
+    orderBy: z.array(
+      z
+        .object({
+          alias: z.string().trim().min(1),
+          direction: z
+            .string()
+            .trim()
+            .transform((value) => value.toLowerCase())
+            .pipe(agentIntentPlanOrderDirectionSchema),
+        })
+        .strict(),
+    ),
+    limit: z.number().int().positive().nullable(),
+    ambiguities: z.array(z.string().trim().min(1)),
+  })
+  .strict();
+
 const agentSqlSchema = z.object({
   sql: z.string().min(1),
   summary: z.string().optional(),
@@ -78,6 +163,17 @@ interface CompactTableConstraintContext {
   defaultExpressions: Array<{ columnName: string; expression: string }>;
 }
 
+type AgentIntentPlan = z.infer<typeof agentIntentPlanSchema>;
+
+interface SharedPromptContext {
+  agentRequestText: string;
+  schemaContextText: string;
+  exactColumnMapText: string;
+  dateOnlyFieldContext: string;
+  dateAndTimeFieldContext: string;
+  compactConstraintContext: string;
+}
+
 @Injectable()
 export class AgentService {
   private readonly logger = new Logger(AgentService.name);
@@ -105,84 +201,25 @@ export class AgentService {
       `SQL generation started. titleProvided=${Boolean(input.title)} promptLength=${input.prompt.length} availableTableCount=${input.availableTables.length} constraintScopeCounts=${JSON.stringify(constraintScopeCounts)}`,
     );
 
-    const schemaContextText = buildRichSchemaContextText({
-      availableTables: input.availableTables,
-      schemaSummaries: input.schemaSummaries,
-    });
-    const exactColumnMapText = buildExactColumnMapText(input.availableTables);
-    const temporalFieldContext = this.getTemporalFieldContext(input.availableTables);
-    const dateOnlyFieldContext = Array.from(temporalFieldContext.dateOnlyFields)
-      .sort((left, right) => left.localeCompare(right))
-      .map((column) => `- ${column}`)
-      .join('\n');
-    const dateAndTimeFieldContext = Array.from(temporalFieldContext.dateAndTimeFields)
-      .sort((left, right) => left.localeCompare(right))
-      .map((column) => `- ${column}`)
-      .join('\n');
-
-    const compactConstraintContext = JSON.stringify(this.buildCompactConstraintContext(input));
-    const agentRequestText = [
-      `Report title: ${input.title ?? 'Untitled report'}`,
-      `User question: ${input.prompt}`,
-    ].join('\n');
-
-    const systemPrompt = [
-      'You are a PostgreSQL SQL generator.',
-      'Return only valid JSON with this shape: {"sql": "...", "summary": "..."}.',
-      'Rules:',
-      '1) Output exactly one SQL statement.',
-      '2) SQL must be SELECT-only.',
-      '3) Use only the provided tables.',
-      '4) Always use schema-qualified table names (schema.table).',
-      '5) Do not include comments or markdown formatting.',
-      '6) SQL must be syntactically valid PostgreSQL and executable.',
-      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
-      'Do not expect the user to mention SQL syntax or database type names in the request.',
-      'Intent & correctness rules:',
-      '7) Fully satisfy the user\'s intent: include ALL stated conditions (filters, time range, grouping, sorting, limits).',
-      '8) Infer from user prompt; if grouping is required, use GROUP BY clause.',
-      '9) Use safe filtering:',
-      '   - Never add date, time, or period filters unless the user explicitly requests them.',
-      '   - Use ILIKE for "contains / search / name includes ..."',
-      '   - Use = for exact matches',
-      '   - Use BETWEEN for inclusive ranges when appropriate',
-      '   - Users may ask temporal questions using business phrases like "as of", "on", "between", "during", "before", "after", month names, quarters, or explicit dates/times. Interpret those requests without requiring technical wording.',
-      '   - When the user specifies a calendar date without a time and the chosen field stores both date and time, treat that request as covering the full business day.',
-      '   - When the schema has both date-only fields and date-and-time fields, prefer the field that best matches the business phrasing.',
-      "   - For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
-      '   - When the user specifies an explicit time, preserve that exact time in the predicate.',
-      '10) Use column types from the table context.',
-      '11) If numeric comparison/sort/aggregation is needed on text/varchar columns, cast safely.',
-      "   - Prefer NULLIF(regexp_replace(column, '[^0-9.-]', '', 'g'), '')::numeric for dirty numeric text values.",
-      '12) When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
-      '13) Honor UNIQUE/PRIMARY KEY constraints when selecting join keys and deduplication strategy.',
-      '14) Avoid predicates that contradict CHECK or EXCLUSION constraints.',
-      '15) Respect NOT NULL and DEFAULT column rules when choosing filters and null handling.',
-      '16) Never compare values to NULL using =, !=, or <>. Use IS NULL / IS NOT NULL.',
-      '17) Never join mismatched ID types. When both tables contain the same business-key column name, prefer that business key (using explicit casts when needed) instead of generic table.id joins.',
-      "18) For natural-language categorical terms (such as status/state/type), use categorical value hints from table context. If exact match is unavailable, use contains matching with ILIKE. For requests mentioning 'pending', default to statuses containing 'PENDING' when available.",
-      '19) Copy table and column names verbatim from the provided schema context.',
-      '20) Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
-      '21) Prefer the Exact column map below over prose when selecting identifiers.',
-      '22) If a column name contains uppercase letters or other special characters, always emit it double-quoted exactly as shown.',
-      schemaContextText,
-      'Exact column map (copy identifiers verbatim from here):',
-      exactColumnMapText,
-      'Date-only fields:',
-      dateOnlyFieldContext || '- none',
-      'Date-and-time fields:',
-      dateAndTimeFieldContext || '- none',
-      'Constraint context (machine-readable, scoped to selected tables):',
-      compactConstraintContext,
-    ].join('\n');
-
-    const userPrompt = [
-      agentRequestText,
-      'Generate SQL and a short summary sentence for the report.',
-    ].join('\n');
+    const promptContext = this.buildSharedPromptContext(input);
 
     try {
-      const initialOutput = await this.requestAgentOutput(systemPrompt, userPrompt);
+      const intentPlan = this.validateIntentPlan(
+        await this.requestIntentPlan(
+          this.buildIntentPlannerSystemPrompt(promptContext),
+          this.buildIntentPlannerUserPrompt(promptContext),
+        ),
+        input.availableTables,
+      );
+      this.logger.debug(
+        `Intent plan generated. selectedTableCount=${intentPlan.selectedTables.length} joinCount=${intentPlan.joins.length} dimensionCount=${intentPlan.dimensions.length} metricCount=${intentPlan.metrics.length} filterCount=${intentPlan.filters.length} groupByCount=${intentPlan.groupBy.length} orderByCount=${intentPlan.orderBy.length} ambiguityCount=${intentPlan.ambiguities.length}`,
+      );
+
+      const sqlSystemPrompt = this.buildSqlGenerationSystemPrompt(promptContext);
+      const initialOutput = await this.requestSqlFromPlan(
+        sqlSystemPrompt,
+        this.buildSqlUserPrompt(promptContext, intentPlan),
+      );
 
       const initialViolations = this.sqlConstraintCheckService.checkSql(
         initialOutput.sql,
@@ -202,21 +239,14 @@ export class AgentService {
         `Deterministic constraint checks failed on initial SQL. retryTriggered=true constraintViolationCodes=${initialViolationCodes.join(',')} violations=${this.renderViolationMessages(initialViolations)}`,
       );
 
-      const retryPrompt = [
-        userPrompt,
-        'The previous SQL failed deterministic constraint checks.',
-        'Violations:',
-        ...initialViolations.map(
-          (violation, index) => `${index + 1}. [${violation.code}] ${violation.message}`,
-        ),
-        'Regenerate SQL that fixes every violation while preserving the report intent.',
-      ].join('\n');
-
       let retryOutput = initialOutput;
       let retryViolations = initialViolations;
 
       for (let attempt = 1; attempt <= MAX_CONSTRAINT_RETRY_ATTEMPTS; attempt += 1) {
-        retryOutput = await this.requestAgentOutput(systemPrompt, retryPrompt);
+        retryOutput = await this.requestSqlFromPlan(
+          sqlSystemPrompt,
+          this.buildSqlUserPrompt(promptContext, intentPlan, retryViolations),
+        );
 
         retryViolations = this.sqlConstraintCheckService.checkSql(
           retryOutput.sql,
@@ -251,6 +281,312 @@ export class AgentService {
       );
       throw new Error(`Failed to generate SQL: ${message}`);
     }
+  }
+
+  private buildSharedPromptContext(input: GenerateSqlInput): SharedPromptContext {
+    const schemaContextText = buildRichSchemaContextText({
+      availableTables: input.availableTables,
+      schemaSummaries: input.schemaSummaries,
+    });
+    const exactColumnMapText = buildExactColumnMapText(input.availableTables);
+    const temporalFieldContext = this.getTemporalFieldContext(input.availableTables);
+    const dateOnlyFieldContext = Array.from(temporalFieldContext.dateOnlyFields)
+      .sort((left, right) => left.localeCompare(right))
+      .map((column) => `- ${column}`)
+      .join('\n');
+    const dateAndTimeFieldContext = Array.from(temporalFieldContext.dateAndTimeFields)
+      .sort((left, right) => left.localeCompare(right))
+      .map((column) => `- ${column}`)
+      .join('\n');
+
+    return {
+      agentRequestText: [
+        `Report title: ${input.title ?? 'Untitled report'}`,
+        `User question: ${input.prompt}`,
+      ].join('\n'),
+      schemaContextText,
+      exactColumnMapText,
+      dateOnlyFieldContext,
+      dateAndTimeFieldContext,
+      compactConstraintContext: JSON.stringify(this.buildCompactConstraintContext(input)),
+    };
+  }
+
+  private buildIntentPlannerSystemPrompt(promptContext: SharedPromptContext): string {
+    return [
+      'You are an intent planner for PostgreSQL SQL generation.',
+      'Return only valid JSON matching the required schema for an intent plan.',
+      'Do not generate SQL.',
+      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
+      'Do not expect the user to mention SQL syntax or database type names in the request.',
+      'Rules:',
+      '1) Capture the full report intent from the user request, including explicit filters, time range, grouping, sorting, and limits.',
+      '2) Use only the provided tables and exact column names from the schema context.',
+      '3) selectedTables must include every required table and no unrelated tables.',
+      '4) joins must describe the exact join path needed by the request.',
+      '   - Use the provided foreign-key mappings when joins are required.',
+      '   - joinType must be one of: inner, left, right, full.',
+      '   - For each join, fromColumns and toColumns must list every join key pair in order.',
+      '5) dimensions should list non-aggregated output columns with stable aliases.',
+      '6) metrics should list aggregated outputs with stable aliases. Omit both tableFqn and columnName only when the metric is a COUNT(*) style total.',
+      '7) filters must capture every explicit predicate from the request.',
+      '   - Never add date, time, or period filters unless the user explicitly requests them.',
+      '   - Use contains semantics for "contains / search / name includes ..." filters.',
+      '   - Users may ask temporal questions using business phrases like "as of", "on", "between", "during", "before", "after", month names, quarters, or explicit dates/times. Interpret those requests without requiring technical wording.',
+      '   - When the user specifies a calendar date without a time and the chosen field stores both date and time, treat that request as covering the full business day.',
+      '   - When the schema has both date-only fields and date-and-time fields, prefer the field that best matches the business phrasing.',
+      "   - For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
+      '   - When the user specifies an explicit time, preserve that exact time in the planned predicate.',
+      '8) groupBy must reflect the requested result grain and should reference planned dimensions.',
+      '9) orderBy must reference aliases from dimensions or metrics.',
+      '10) limit must be null unless the user explicitly asks for a bounded result such as "top 10", "first 5", or similar.',
+      '11) ambiguities should list any material business uncertainty that remains after choosing the safest interpretation.',
+      '12) Respect column types, UNIQUE/PRIMARY KEY constraints, CHECK/EXCLUSION constraints, NOT NULL rules, and DEFAULT rules when planning joins and filters.',
+      "13) For natural-language categorical terms (such as status/state/type), use categorical value hints from table context. If exact match is unavailable, prefer contains matching semantics. For requests mentioning 'pending', default to statuses containing 'PENDING' when available.",
+      '14) Copy table and column names verbatim from the provided schema context.',
+      '15) Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
+      '16) Prefer the Exact column map below over prose when selecting identifiers.',
+      '17) If a column name contains uppercase letters or other special characters, preserve it exactly as shown.',
+      ...this.buildSchemaContextSections(promptContext),
+    ].join('\n');
+  }
+
+  private buildIntentPlannerUserPrompt(promptContext: SharedPromptContext): string {
+    return [
+      promptContext.agentRequestText,
+      'Create a complete intent plan JSON for the report.',
+      'Do not write SQL.',
+    ].join('\n');
+  }
+
+  private buildSqlGenerationSystemPrompt(promptContext: SharedPromptContext): string {
+    return [
+      'You are a PostgreSQL SQL generator.',
+      'Return only valid JSON with this shape: {"sql": "...", "summary": "..."}.',
+      'The user is a non-technical business user and may describe dates, times, periods, quarters, and reporting cutoffs in plain language.',
+      'Do not expect the user to mention SQL syntax or database type names in the request.',
+      'Rules:',
+      '1) Output exactly one SQL statement.',
+      '2) SQL must be SELECT-only.',
+      '3) SQL must be syntactically valid PostgreSQL and executable.',
+      '4) Always use schema-qualified table names (schema.table).',
+      '5) Do not include comments or markdown formatting.',
+      '6) The validated intent plan is binding.',
+      '7) Do not deviate from selectedTables, joins, filters, groupBy, orderBy, limit, or output grain.',
+      '8) Use only tables listed in the validated intent plan, even if additional tables appear in the schema context.',
+      '9) When joins are required, use the provided foreign-key mappings and include all key pairs for composite relationships.',
+      '10) Honor UNIQUE/PRIMARY KEY constraints when selecting join keys and deduplication strategy.',
+      '11) Avoid predicates that contradict CHECK or EXCLUSION constraints.',
+      '12) Respect NOT NULL and DEFAULT column rules when choosing filters and null handling.',
+      '13) Never compare values to NULL using =, !=, or <>. Use IS NULL / IS NOT NULL.',
+      '14) Never join mismatched ID types. When both tables contain the same business-key column name, prefer that business key (using explicit casts when needed) instead of generic table.id joins.',
+      '15) Use column types from the table context.',
+      '16) If numeric comparison/sort/aggregation is needed on text/varchar columns, cast safely.',
+      "   - Prefer NULLIF(regexp_replace(column, '[^0-9.-]', '', 'g'), '')::numeric for dirty numeric text values.",
+      "17) For full-day filtering on date-and-time fields, prefer half-open boundaries such as ts_col < ('2017-07-09'::date + INTERVAL '1 day') instead of same-day midnight comparisons like ts_col <= '2017-07-09'::timestamp.",
+      "18) For natural-language categorical terms (such as status/state/type), use categorical value hints from table context. If exact match is unavailable, use contains matching with ILIKE. For requests mentioning 'pending', default to statuses containing 'PENDING' when available.",
+      '19) Copy table and column names verbatim from the provided schema context.',
+      '20) Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
+      '21) Prefer the Exact column map below over prose when selecting identifiers.',
+      '22) If a column name contains uppercase letters or other special characters, always emit it double-quoted exactly as shown.',
+      ...this.buildSchemaContextSections(promptContext),
+    ].join('\n');
+  }
+
+  private buildSchemaContextSections(promptContext: SharedPromptContext): string[] {
+    return [
+      promptContext.schemaContextText,
+      'Exact column map (copy identifiers verbatim from here):',
+      promptContext.exactColumnMapText,
+      'Date-only fields:',
+      promptContext.dateOnlyFieldContext || '- none',
+      'Date-and-time fields:',
+      promptContext.dateAndTimeFieldContext || '- none',
+      'Constraint context (machine-readable, scoped to selected tables):',
+      promptContext.compactConstraintContext,
+    ];
+  }
+
+  private buildSqlUserPrompt(
+    promptContext: SharedPromptContext,
+    intentPlan: AgentIntentPlan,
+    violations: SqlConstraintViolation[] = [],
+  ): string {
+    const lines = [
+      promptContext.agentRequestText,
+      'Validated intent plan (JSON):',
+      JSON.stringify(intentPlan, null, 2),
+      'Generate SQL and a short summary sentence for the report.',
+      'Do not deviate from the validated intent plan.',
+    ];
+
+    if (violations.length > 0) {
+      lines.push(
+        'The previous SQL failed deterministic constraint checks.',
+        'Violations:',
+        ...violations.map(
+          (violation, index) => `${index + 1}. [${violation.code}] ${violation.message}`,
+        ),
+        'Regenerate SQL that fixes every violation without changing the validated intent plan.',
+      );
+    }
+
+    return lines.join('\n');
+  }
+
+  private validateIntentPlan(
+    plan: AgentIntentPlan,
+    availableTables: SchemaContextTable[],
+  ): AgentIntentPlan {
+    const availableTableMap = new Map(
+      availableTables.map((table) => [table.tableFqn, table]),
+    );
+    const selectedTableSet = new Set<string>();
+
+    for (const tableFqn of plan.selectedTables) {
+      if (selectedTableSet.has(tableFqn)) {
+        throw new Error(
+          `Invalid intent plan: selectedTables contains duplicate table "${tableFqn}".`,
+        );
+      }
+
+      if (!availableTableMap.has(tableFqn)) {
+        throw new Error(
+          `Invalid intent plan: selectedTables contains unknown table "${tableFqn}".`,
+        );
+      }
+
+      selectedTableSet.add(tableFqn);
+    }
+
+    const outputAliasSet = new Set<string>();
+    const dimensionReferenceSet = new Set<string>();
+
+    for (const dimension of plan.dimensions) {
+      this.assertValidSelectedColumnReference(
+        dimension.tableFqn,
+        dimension.columnName,
+        'dimension',
+        selectedTableSet,
+        availableTableMap,
+      );
+      this.assertUniqueOutputAlias(dimension.alias, outputAliasSet);
+      dimensionReferenceSet.add(this.toColumnReferenceKey(dimension.tableFqn, dimension.columnName));
+    }
+
+    for (const metric of plan.metrics) {
+      const hasTableFqn = metric.tableFqn !== null;
+      const hasColumnName = metric.columnName !== null;
+      if (hasTableFqn !== hasColumnName) {
+        throw new Error(
+          `Invalid intent plan: metric alias "${metric.alias}" must provide both tableFqn and columnName or neither.`,
+        );
+      }
+
+      if (metric.tableFqn && metric.columnName) {
+        this.assertValidSelectedColumnReference(
+          metric.tableFqn,
+          metric.columnName,
+          `metric alias "${metric.alias}"`,
+          selectedTableSet,
+          availableTableMap,
+        );
+      }
+
+      this.assertUniqueOutputAlias(metric.alias, outputAliasSet);
+    }
+
+    if (plan.dimensions.length === 0 && plan.metrics.length === 0) {
+      throw new Error(
+        'Invalid intent plan: at least one dimension or metric is required.',
+      );
+    }
+
+    for (const join of plan.joins) {
+      if (join.fromColumns.length === 0 || join.toColumns.length === 0) {
+        throw new Error(
+          `Invalid intent plan: join ${join.fromTableFqn} -> ${join.toTableFqn} must include at least one column pair.`,
+        );
+      }
+
+      if (join.fromColumns.length !== join.toColumns.length) {
+        throw new Error(
+          `Invalid intent plan: join ${join.fromTableFqn} -> ${join.toTableFqn} must have the same number of fromColumns and toColumns.`,
+        );
+      }
+
+      if (!selectedTableSet.has(join.fromTableFqn)) {
+        throw new Error(
+          `Invalid intent plan: join references unselected table "${join.fromTableFqn}".`,
+        );
+      }
+
+      if (!selectedTableSet.has(join.toTableFqn)) {
+        throw new Error(
+          `Invalid intent plan: join references unselected table "${join.toTableFqn}".`,
+        );
+      }
+
+      for (const columnName of join.fromColumns) {
+        this.assertValidSelectedColumnReference(
+          join.fromTableFqn,
+          columnName,
+          `join from-table "${join.fromTableFqn}"`,
+          selectedTableSet,
+          availableTableMap,
+        );
+      }
+
+      for (const columnName of join.toColumns) {
+        this.assertValidSelectedColumnReference(
+          join.toTableFqn,
+          columnName,
+          `join to-table "${join.toTableFqn}"`,
+          selectedTableSet,
+          availableTableMap,
+        );
+      }
+    }
+
+    for (const filter of plan.filters) {
+      this.assertValidSelectedColumnReference(
+        filter.tableFqn,
+        filter.columnName,
+        'filter',
+        selectedTableSet,
+        availableTableMap,
+      );
+    }
+
+    for (const groupBy of plan.groupBy) {
+      this.assertValidSelectedColumnReference(
+        groupBy.tableFqn,
+        groupBy.columnName,
+        'groupBy',
+        selectedTableSet,
+        availableTableMap,
+      );
+
+      if (!dimensionReferenceSet.has(this.toColumnReferenceKey(groupBy.tableFqn, groupBy.columnName))) {
+        throw new Error(
+          `Invalid intent plan: groupBy references ${groupBy.tableFqn}.${groupBy.columnName} which is not a planned dimension.`,
+        );
+      }
+    }
+
+    for (const orderBy of plan.orderBy) {
+      if (!outputAliasSet.has(orderBy.alias)) {
+        throw new Error(
+          `Invalid intent plan: orderBy.alias references unknown output alias "${orderBy.alias}".`,
+        );
+      }
+    }
+
+    if (plan.limit !== null && plan.limit <= 0) {
+      throw new Error('Invalid intent plan: limit must be positive when provided.');
+    }
+
+    return plan;
   }
 
   private buildCompactConstraintContext(
@@ -478,22 +814,58 @@ export class AgentService {
     };
   }
 
-  private async requestAgentOutput(
+  private async requestIntentPlan(
+    systemPrompt: string,
+    userPrompt: string,
+  ): Promise<AgentIntentPlan> {
+    return this.requestParsedOutput({
+      schema: agentIntentPlanSchema,
+      formatName: 'agent_intent_plan',
+      systemPrompt,
+      userPrompt,
+      store: false,
+    });
+  }
+
+  private async requestSqlFromPlan(
     systemPrompt: string,
     userPrompt: string,
   ): Promise<AgentSqlOutput> {
-    const response = await this.openai.responses.parse({
-      model: this.envService.config.OPENAI_MODEL,
-      temperature: 0,
+    const parsedOutput = await this.requestParsedOutput({
+      schema: agentStructuredOutputSchema,
+      formatName: 'agent_sql_output',
+      systemPrompt,
+      userPrompt,
       store: this.envService.config.OPENAI_RESPONSES_STORE,
       metadata: buildResponseStorageMetadata(
         this.envService.config.OPENAI_PROMPT_VERSION,
         process.env.GIT_SHA,
       ),
-      instructions: systemPrompt,
-      input: userPrompt,
+    });
+
+    return agentSqlSchema.parse({
+      ...parsedOutput,
+      summary: parsedOutput.summary ?? undefined,
+    });
+  }
+
+  private async requestParsedOutput<T extends z.ZodTypeAny>(args: {
+    schema: T;
+    formatName: string;
+    systemPrompt: string;
+    userPrompt: string;
+    store: boolean;
+    metadata?: Record<string, string>;
+  }): Promise<z.infer<T>> {
+    const response = await this.openai.responses.parse({
+      model: this.envService.config.OPENAI_MODEL,
+      temperature: 0,
+      store: args.store,
+      ...(args.metadata ? { metadata: args.metadata } : {}),
+      instructions: args.systemPrompt,
+      input: args.userPrompt,
       text: {
-        format: zodTextFormat(agentStructuredOutputSchema, 'agent_sql_output'),
+        format: zodTextFormat(args.schema, args.formatName),
       },
     });
 
@@ -501,10 +873,7 @@ export class AgentService {
       throw new Error('OpenAI response did not contain parsed output.');
     }
 
-    return agentSqlSchema.parse({
-      ...response.output_parsed,
-      summary: response.output_parsed.summary ?? undefined,
-    });
+    return args.schema.parse(response.output_parsed);
   }
 
   private getViolationCodes(violations: SqlConstraintViolation[]): string[] {
@@ -521,5 +890,44 @@ export class AgentService {
     return /^[a-z_][a-z0-9_]*$/.test(identifier)
       ? identifier
       : `"${identifier.replace(/"/g, '""')}"`;
+  }
+
+  private assertValidSelectedColumnReference(
+    tableFqn: string,
+    columnName: string,
+    referenceLabel: string,
+    selectedTableSet: Set<string>,
+    availableTableMap: Map<string, SchemaContextTable>,
+  ): void {
+    if (!selectedTableSet.has(tableFqn)) {
+      throw new Error(
+        `Invalid intent plan: ${referenceLabel} references unselected table "${tableFqn}".`,
+      );
+    }
+
+    const table = availableTableMap.get(tableFqn);
+    if (!table) {
+      throw new Error(
+        `Invalid intent plan: ${referenceLabel} references unknown table "${tableFqn}".`,
+      );
+    }
+
+    if (!table.columns.includes(columnName)) {
+      throw new Error(
+        `Invalid intent plan: ${referenceLabel} references unknown column "${tableFqn}.${columnName}".`,
+      );
+    }
+  }
+
+  private assertUniqueOutputAlias(alias: string, outputAliasSet: Set<string>): void {
+    if (outputAliasSet.has(alias)) {
+      throw new Error(`Invalid intent plan: duplicate output alias "${alias}".`);
+    }
+
+    outputAliasSet.add(alias);
+  }
+
+  private toColumnReferenceKey(tableFqn: string, columnName: string): string {
+    return `${tableFqn}.${columnName}`;
   }
 }
