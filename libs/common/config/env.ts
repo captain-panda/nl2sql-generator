@@ -49,6 +49,11 @@ const envSchema = z.object({
   LOG_PROMPT_TEXT: booleanFromString,
   LOG_RESULT_ROWS: booleanFromString,
 
+  AUTH_JWT_ENABLED: booleanFromString,
+  AUTH_JWT_SECRET: optionalTrimmedString,
+  AUTH_JWT_ISSUER: optionalTrimmedString,
+  AUTH_JWT_AUDIENCE: optionalTrimmedString,
+
   OPENAI_API_KEY: z.string().min(1),
   OPENAI_MODEL: z.string().min(1).default('gpt-4.1-mini'),
   OPENAI_EMBEDDING_MODEL: z.string().min(1).default('text-embedding-3-small'),
@@ -79,6 +84,14 @@ const envSchema = z.object({
   ALLOWED_REPORT_TABLE_SCHEMAS: z.string().min(1).default('*'),
   PGVECTOR_TOP_K: z.coerce.number().int().positive().default(DEFAULT_PGVECTOR_TOP_K),
   MAX_SQL_LIMIT: z.coerce.number().int().positive().default(DEFAULT_MAX_SQL_LIMIT),
+}).superRefine((config, ctx) => {
+  if (config.AUTH_JWT_ENABLED && !config.AUTH_JWT_SECRET) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['AUTH_JWT_SECRET'],
+      message: 'AUTH_JWT_SECRET is required when AUTH_JWT_ENABLED=true',
+    });
+  }
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;
@@ -118,6 +131,22 @@ export class EnvService {
 
   get shouldLogResultRows(): boolean {
     return this.parsed.LOG_RESULT_ROWS;
+  }
+
+  get isJwtAuthEnabled(): boolean {
+    return this.parsed.AUTH_JWT_ENABLED;
+  }
+
+  get jwtSecret(): string | undefined {
+    return this.parsed.AUTH_JWT_SECRET;
+  }
+
+  get jwtIssuer(): string | undefined {
+    return this.parsed.AUTH_JWT_ISSUER;
+  }
+
+  get jwtAudience(): string | undefined {
+    return this.parsed.AUTH_JWT_AUDIENCE;
   }
 
   get shouldStoreResponses(): boolean {

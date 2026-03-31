@@ -20,6 +20,10 @@ describe('parseEnv', () => {
     ]);
     expect(parsed.LOG_PROMPT_TEXT).toBe(false);
     expect(parsed.LOG_RESULT_ROWS).toBe(false);
+    expect(parsed.AUTH_JWT_ENABLED).toBe(false);
+    expect(parsed.AUTH_JWT_SECRET).toBeUndefined();
+    expect(parsed.AUTH_JWT_ISSUER).toBeUndefined();
+    expect(parsed.AUTH_JWT_AUDIENCE).toBeUndefined();
     expect(parsed.OPENAI_RESPONSES_STORE).toBe(false);
     expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v2');
     expect(parsed.OPENAI_MONITORING_EVAL_ID).toBeUndefined();
@@ -37,6 +41,10 @@ describe('parseEnv', () => {
       LOG_LEVELS: 'error,warn',
       LOG_PROMPT_TEXT: 'true',
       LOG_RESULT_ROWS: 'true',
+      AUTH_JWT_ENABLED: 'true',
+      AUTH_JWT_SECRET: 'super-secret',
+      AUTH_JWT_ISSUER: 'reporting-service',
+      AUTH_JWT_AUDIENCE: 'reporting-clients',
       OPENAI_RESPONSES_STORE: 'true',
       OPENAI_PROMPT_VERSION: 'agent_sql_v2',
       OPENAI_MONITORING_EVAL_ID: 'eval_123',
@@ -53,6 +61,10 @@ describe('parseEnv', () => {
     expect(parsed.LOG_LEVELS).toEqual(['error', 'warn']);
     expect(parsed.LOG_PROMPT_TEXT).toBe(true);
     expect(parsed.LOG_RESULT_ROWS).toBe(true);
+    expect(parsed.AUTH_JWT_ENABLED).toBe(true);
+    expect(parsed.AUTH_JWT_SECRET).toBe('super-secret');
+    expect(parsed.AUTH_JWT_ISSUER).toBe('reporting-service');
+    expect(parsed.AUTH_JWT_AUDIENCE).toBe('reporting-clients');
     expect(parsed.OPENAI_RESPONSES_STORE).toBe(true);
     expect(parsed.OPENAI_PROMPT_VERSION).toBe('agent_sql_v2');
     expect(parsed.OPENAI_MONITORING_EVAL_ID).toBe('eval_123');
@@ -86,6 +98,15 @@ describe('parseEnv', () => {
     const parsed = parseEnv(baseEnv);
 
     expect(parsed.SCHEMA_EMBEDDING_BOOTSTRAP_MODE).toBe('manual');
+  });
+
+  it('fails validation when auth is enabled without a secret', () => {
+    expect(() =>
+      parseEnv({
+        ...baseEnv,
+        AUTH_JWT_ENABLED: 'true',
+      }),
+    ).toThrow('AUTH_JWT_SECRET');
   });
 
   it('fails validation for unsupported schema embedding bootstrap mode', () => {

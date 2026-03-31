@@ -58,6 +58,27 @@ npm run start:debug
   - `PHOENIX_ENABLED=false`
   - `PHOENIX_EVAL_MODEL=gpt-4.1-mini`
 
+## Auth
+
+- JWT bearer auth is off by default:
+  - `AUTH_JWT_ENABLED=false`
+- To require a shared-secret bearer token on `POST /v1/reports`, set:
+  - `AUTH_JWT_ENABLED=true`
+  - `AUTH_JWT_SECRET=` shared HS256 secret
+  - `AUTH_JWT_ISSUER=` optional issuer to enforce
+  - `AUTH_JWT_AUDIENCE=` optional audience to enforce
+- The service verifies inbound JWTs only. It does not mint tokens or provide a login endpoint.
+- When auth is enabled, requests without a valid bearer token receive `401 Unauthorized` with `errorCode=AUTH_UNAUTHORIZED`.
+
+Example request:
+
+```bash
+curl -X POST http://localhost:3000/v1/reports \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <jwt>' \
+  -d '{"prompt":"Top products by revenue"}'
+```
+
 ## Monitoring Evals
 
 - The app can optionally store Responses API outputs for monitoring evals.
@@ -156,6 +177,7 @@ npm run setup:schemas
 ## APIs
 
 - `POST /v1/reports`
+- When `AUTH_JWT_ENABLED=true`, `POST /v1/reports` requires `Authorization: Bearer <jwt>`.
 
 ### POST response (success)
 
