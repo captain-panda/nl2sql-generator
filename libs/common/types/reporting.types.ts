@@ -34,6 +34,27 @@ export interface SchemaForeignKey {
   toColumns: string[];
 }
 
+export interface BusinessKeyJoin {
+  fromTableFqn: string;
+  fromColumns: string[];
+  toTableFqn: string;
+  toColumns: string[];
+  description?: string;
+}
+
+export type SchemaJoinOptionSource = 'foreign_key' | 'business_key';
+
+export interface SchemaJoinOption {
+  optionKey: string;
+  source: SchemaJoinOptionSource;
+  fromTableFqn: string;
+  fromColumns: string[];
+  toTableFqn: string;
+  toColumns: string[];
+  constraintName?: string;
+  description?: string;
+}
+
 export interface SchemaUniqueKey {
   tableFqn: string;
   constraintName: string;
@@ -71,6 +92,7 @@ export interface SchemaSummary {
 export interface SummaryCatalog {
   schemas: Record<string, string>;
   tables: Record<string, string>;
+  businessKeyJoins?: BusinessKeyJoin[];
 }
 
 export interface SummaryCatalogSchemaEntry {
@@ -97,11 +119,19 @@ export interface SchemaContextGraph {
   tables: SchemaContextTable[];
   primaryKeys: SchemaPrimaryKey[];
   foreignKeys: SchemaForeignKey[];
+  joinOptions: SchemaJoinOption[];
   uniqueKeys: SchemaUniqueKey[];
   checkConstraints: SchemaCheckConstraint[];
   exclusionConstraints: SchemaExclusionConstraint[];
   columnRules: SchemaColumnRule[];
   schemaSummaries: SchemaSummary[];
+}
+
+export type QueryComplexityLevel = 'simple' | 'complex';
+
+export interface QueryComplexityProfile {
+  level: QueryComplexityLevel;
+  matchedCueIds: string[];
 }
 
 export interface AgentSqlOutput {

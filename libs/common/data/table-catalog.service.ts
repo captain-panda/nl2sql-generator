@@ -150,6 +150,7 @@ export class TableCatalogService {
       tables,
       primaryKeys,
       foreignKeys,
+      joinOptions: [],
       uniqueKeys,
       checkConstraints,
       exclusionConstraints,
@@ -221,7 +222,7 @@ export class TableCatalogService {
         tableMap.get(tableFqn)?.columns.push(columnName);
         tableMap.get(tableFqn)!.columnTypes[columnName] = columnType;
         if (row.data_type?.toLowerCase().trim() === 'user-defined') {
-          userDefinedColumnSet.add(`${tableFqn}.${columnName}`);
+          userDefinedColumnSet.add(`${tableFqn}.${columnName.toLowerCase()}`);
         }
 
         const descriptors = columnDescriptorsByTable.get(tableFqn) ?? [];
@@ -742,6 +743,7 @@ export class TableCatalogService {
       tables: [],
       primaryKeys: [],
       foreignKeys: [],
+      joinOptions: [],
       uniqueKeys: [],
       checkConstraints: [],
       exclusionConstraints: [],

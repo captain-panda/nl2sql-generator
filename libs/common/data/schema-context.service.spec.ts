@@ -78,6 +78,15 @@ describe('SchemaContextService', () => {
       'academic.author': 'Author details.',
       'world.country': 'Country details.',
     },
+    businessKeyJoins: [
+      {
+        fromTableFqn: 'academic.author',
+        fromColumns: ['name'],
+        toTableFqn: 'world.country',
+        toColumns: ['name'],
+        description: 'Curated author-to-country business-key join.',
+      },
+    ],
   };
 
   function createService(overrides?: {
@@ -195,7 +204,10 @@ describe('SchemaContextService', () => {
     });
 
     const { service, embeddingCreate } = createService({ postgresQuery });
-    const context = await service.getContextForPrompt('show gold pairs and authors');
+    const context = await service.getContextForPrompt('show gold pairs and authors', {
+      level: 'complex',
+      matchedCueIds: ['join_relation'],
+    });
 
     expect(embeddingCreate).toHaveBeenCalledTimes(1);
     expect(context.tables.map((table) => table.tableFqn)).toEqual([
@@ -216,6 +228,7 @@ describe('SchemaContextService', () => {
         summary: 'Spider benchmark metadata and split-specific NL to SQL examples.',
       },
     ]);
+    expect(context.joinOptions).toEqual([]);
   });
 
   it('falls back to the full allowed graph when context embeddings are unavailable', async () => {
@@ -243,6 +256,100 @@ describe('SchemaContextService', () => {
         schemaName: 'world',
         summary: 'Reference countries and geographies.',
       },
+    ]);
+    expect(context.joinOptions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: 'foreign_key',
+          fromTableFqn: 'spider_meta.train_gold_pairs',
+          toTableFqn: 'world.country',
+        }),
+        expect.objectContaining({
+          source: 'business_key',
+          fromTableFqn: 'academic.author',
+          toTableFqn: 'world.country',
+        }),
+      ]),
+    );
+  });
+
+  it('builds unified join options from foreign-key and curated business-key metadata', async () => {
+    const { service } = createService();
+
+    const graph = await service.getAllowedSchemaGraph();
+
+    expect(graph.joinOptions).toEqual([
+      expect.objectContaining({
+        source: 'business_key',
+        fromTableFqn: 'academic.author',
+        fromColumns: ['name'],
+        toTableFqn: 'world.country',
+        toColumns: ['name'],
+      }),
+      expect.objectContaining({
+        source: 'foreign_key',
+        fromTableFqn: 'spider_meta.train_gold_pairs',
+        fromColumns: ['db_id'],
+        toTableFqn: 'world.country',
+        toColumns: ['code'],
+      }),
+    ]);
+  });
+
+  it('uses profile-aware retrieval width when selecting schemas and tables', async () => {
+    const postgresQuery = jest.fn().mockImplementation((sql: string) => {
+      if (sql.includes('FROM public.report_context_embeddings') && sql.includes('GROUP BY item_type')) {
+        return Promise.resolve({
+          rows: [
+            { item_type: 'schema', item_count: '3' },
+            { item_type: 'table', item_count: '4' },
+          ],
+        });
+      }
+
+      if (sql.includes("WHERE item_type = 'schema'")) {
+        return Promise.resolve({
+          rows: [
+            { item_key: 'spider_meta', schema_name: 'spider_meta' },
+            { item_key: 'academic', schema_name: 'academic' },
+            { item_key: 'world', schema_name: 'world' },
+          ],
+        });
+      }
+
+      if (sql.includes("WHERE item_type = 'table'")) {
+        return Promise.resolve({
+          rows: [
+            {
+              item_key: 'spider_meta.train_gold_pairs',
+              schema_name: 'spider_meta',
+            },
+            { item_key: 'academic.author', schema_name: 'academic' },
+            { item_key: 'world.country', schema_name: 'world' },
+          ],
+        });
+      }
+
+      return Promise.resolve({ rows: [] });
+    });
+
+    const { service } = createService({ postgresQuery });
+
+    const simpleContext = await service.getContextForPrompt('show gold pairs', {
+      level: 'simple',
+      matchedCueIds: [],
+    });
+    const complexContext = await service.getContextForPrompt('show gold pairs and authors', {
+      level: 'complex',
+      matchedCueIds: ['join_relation'],
+    });
+
+    expect(simpleContext.tables.map((table) => table.tableFqn)).toEqual([
+      'spider_meta.train_gold_pairs',
+    ]);
+    expect(complexContext.tables.map((table) => table.tableFqn)).toEqual([
+      'spider_meta.train_gold_pairs',
+      'academic.author',
     ]);
   });
 

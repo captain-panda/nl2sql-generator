@@ -25,7 +25,6 @@ export class SummaryCatalogService {
       this.cachedRaw = signature;
     }
 
-    validateSummaryCatalogCoverage(this.cachedCatalog, tables);
-    return this.cachedCatalog;
+    return validateSummaryCatalogCoverage(this.cachedCatalog, tables);
   }
 }

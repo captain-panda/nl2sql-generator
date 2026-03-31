@@ -1,4 +1,8 @@
-import type { SchemaContextTable, SchemaSummary } from '@common/types';
+import type {
+  SchemaContextTable,
+  SchemaJoinOption,
+  SchemaSummary,
+} from '@common/types';
 
 export interface BuildRichSchemaContextTextArgs {
   availableTables: SchemaContextTable[];
@@ -61,6 +65,29 @@ export function buildExactColumnMapText(
     ] as const);
 
   return JSON.stringify(Object.fromEntries(entries), null, 2);
+}
+
+export function buildJoinOptionsText(joinOptions: SchemaJoinOption[]): string {
+  return joinOptions
+    .slice()
+    .sort((left, right) => left.optionKey.localeCompare(right.optionKey))
+    .map((joinOption) => {
+      const fromColumns = joinOption.fromColumns
+        .map((columnName) => formatSqlIdentifier(columnName))
+        .join(', ');
+      const toColumns = joinOption.toColumns
+        .map((columnName) => formatSqlIdentifier(columnName))
+        .join(', ');
+      const qualifier = joinOption.constraintName
+        ? `${joinOption.source}:${joinOption.constraintName}`
+        : joinOption.source;
+      const descriptionSuffix = joinOption.description
+        ? ` | ${joinOption.description}`
+        : '';
+
+      return `- [${qualifier}] ${joinOption.fromTableFqn}(${fromColumns}) -> ${joinOption.toTableFqn}(${toColumns})${descriptionSuffix}`;
+    })
+    .join('\n');
 }
 
 export function buildTableEmbeddingDescription({

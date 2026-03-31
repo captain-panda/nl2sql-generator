@@ -4,23 +4,35 @@ import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 
 import { EnvService } from '@common/config/env';
-import { ERROR_CODES } from '@common/constants';
+import {
+  ERROR_CODES,
+  INTENT_PLAN_VALIDATION_VIOLATIONS,
+  INTENT_PLANNER_COMPLEXITY_RULES,
+  IntentPlanValidationViolation,
+  PLANNING_PROMPT_SECTION_LABELS,
+} from '@common/constants';
 import {
   buildExactColumnMapText,
+  buildJoinOptionsText,
   buildRichSchemaContextText,
 } from '@common/data/schema-context-render.util';
 import {
   AgentSqlOutput,
+  QueryComplexityProfile,
   SchemaCheckConstraint,
   SchemaColumnRule,
   SchemaContextTable,
   SchemaExclusionConstraint,
   SchemaForeignKey,
+  SchemaJoinOption,
   SchemaPrimaryKey,
   SchemaSummary,
   SchemaUniqueKey,
 } from '@common/types';
-import { getErrorMessage } from '@common/utils';
+import {
+  doesJoinMatchJoinOption,
+  getErrorMessage,
+} from '@common/utils';
 
 import { SqlConstraintCheckService, SqlConstraintViolation } from './sql-constraint-check.service';
 import { buildResponseStorageMetadata } from '../../scripts/monitoring-eval.util';
@@ -132,9 +144,11 @@ const DATE_AND_TIME_COLUMN_TYPES = new Set([
 interface GenerateSqlInput {
   prompt: string;
   title?: string;
+  queryComplexityProfile: QueryComplexityProfile;
   availableTables: SchemaContextTable[];
   primaryKeys: SchemaPrimaryKey[];
   foreignKeys: SchemaForeignKey[];
+  joinOptions: SchemaJoinOption[];
   uniqueKeys: SchemaUniqueKey[];
   checkConstraints: SchemaCheckConstraint[];
   exclusionConstraints: SchemaExclusionConstraint[];
@@ -167,10 +181,12 @@ type AgentIntentPlan = z.infer<typeof agentIntentPlanSchema>;
 
 interface SharedPromptContext {
   agentRequestText: string;
+  queryComplexityProfile: QueryComplexityProfile;
   schemaContextText: string;
   exactColumnMapText: string;
   dateOnlyFieldContext: string;
   dateAndTimeFieldContext: string;
+  joinOptionsText: string;
   compactConstraintContext: string;
 }
 
@@ -210,6 +226,7 @@ export class AgentService {
           this.buildIntentPlannerUserPrompt(promptContext),
         ),
         input.availableTables,
+        input.joinOptions,
       );
       this.logger.debug(
         `Intent plan generated. selectedTableCount=${intentPlan.selectedTables.length} joinCount=${intentPlan.joins.length} dimensionCount=${intentPlan.dimensions.length} metricCount=${intentPlan.metrics.length} filterCount=${intentPlan.filters.length} groupByCount=${intentPlan.groupBy.length} orderByCount=${intentPlan.orderBy.length} ambiguityCount=${intentPlan.ambiguities.length}`,
@@ -304,10 +321,12 @@ export class AgentService {
         `Report title: ${input.title ?? 'Untitled report'}`,
         `User question: ${input.prompt}`,
       ].join('\n'),
+      queryComplexityProfile: input.queryComplexityProfile,
       schemaContextText,
       exactColumnMapText,
       dateOnlyFieldContext,
       dateAndTimeFieldContext,
+      joinOptionsText: buildJoinOptionsText(input.joinOptions),
       compactConstraintContext: JSON.stringify(this.buildCompactConstraintContext(input)),
     };
   }
@@ -347,6 +366,7 @@ export class AgentService {
       '15) Never invent lowercase, snake_case, de-camelCased, or paraphrased identifier variants.',
       '16) Prefer the Exact column map below over prose when selecting identifiers.',
       '17) If a column name contains uppercase letters or other special characters, preserve it exactly as shown.',
+      ...INTENT_PLANNER_COMPLEXITY_RULES[promptContext.queryComplexityProfile.level],
       ...this.buildSchemaContextSections(promptContext),
     ].join('\n');
   }
@@ -396,13 +416,15 @@ export class AgentService {
   private buildSchemaContextSections(promptContext: SharedPromptContext): string[] {
     return [
       promptContext.schemaContextText,
-      'Exact column map (copy identifiers verbatim from here):',
+      PLANNING_PROMPT_SECTION_LABELS.exactColumnMap,
       promptContext.exactColumnMapText,
-      'Date-only fields:',
+      PLANNING_PROMPT_SECTION_LABELS.dateOnlyFields,
       promptContext.dateOnlyFieldContext || '- none',
-      'Date-and-time fields:',
+      PLANNING_PROMPT_SECTION_LABELS.dateAndTimeFields,
       promptContext.dateAndTimeFieldContext || '- none',
-      'Constraint context (machine-readable, scoped to selected tables):',
+      PLANNING_PROMPT_SECTION_LABELS.candidateJoinOptions,
+      promptContext.joinOptionsText || '- none',
+      PLANNING_PROMPT_SECTION_LABELS.constraintContext,
       promptContext.compactConstraintContext,
     ];
   }
@@ -437,6 +459,7 @@ export class AgentService {
   private validateIntentPlan(
     plan: AgentIntentPlan,
     availableTables: SchemaContextTable[],
+    joinOptions: SchemaJoinOption[],
   ): AgentIntentPlan {
     const availableTableMap = new Map(
       availableTables.map((table) => [table.tableFqn, table]),
@@ -445,15 +468,15 @@ export class AgentService {
 
     for (const tableFqn of plan.selectedTables) {
       if (selectedTableSet.has(tableFqn)) {
-        throw new Error(
-          `Invalid intent plan: selectedTables contains duplicate table "${tableFqn}".`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.duplicateSelectedTable(tableFqn),
+        ]);
       }
 
       if (!availableTableMap.has(tableFqn)) {
-        throw new Error(
-          `Invalid intent plan: selectedTables contains unknown table "${tableFqn}".`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.unknownSelectedTable(tableFqn),
+        ]);
       }
 
       selectedTableSet.add(tableFqn);
@@ -478,9 +501,9 @@ export class AgentService {
       const hasTableFqn = metric.tableFqn !== null;
       const hasColumnName = metric.columnName !== null;
       if (hasTableFqn !== hasColumnName) {
-        throw new Error(
-          `Invalid intent plan: metric alias "${metric.alias}" must provide both tableFqn and columnName or neither.`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.unpairedMetricReference(metric.alias),
+        ]);
       }
 
       if (metric.tableFqn && metric.columnName) {
@@ -497,34 +520,34 @@ export class AgentService {
     }
 
     if (plan.dimensions.length === 0 && plan.metrics.length === 0) {
-      throw new Error(
-        'Invalid intent plan: at least one dimension or metric is required.',
-      );
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.emptyOutputs(),
+      ]);
+    }
+
+    if (plan.selectedTables.length === 1 && plan.joins.length > 0) {
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.singleTablePlanWithJoins(plan.selectedTables[0]),
+      ]);
     }
 
     for (const join of plan.joins) {
       if (join.fromColumns.length === 0 || join.toColumns.length === 0) {
-        throw new Error(
-          `Invalid intent plan: join ${join.fromTableFqn} -> ${join.toTableFqn} must include at least one column pair.`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.emptyJoinColumns(
+            join.fromTableFqn,
+            join.toTableFqn,
+          ),
+        ]);
       }
 
       if (join.fromColumns.length !== join.toColumns.length) {
-        throw new Error(
-          `Invalid intent plan: join ${join.fromTableFqn} -> ${join.toTableFqn} must have the same number of fromColumns and toColumns.`,
-        );
-      }
-
-      if (!selectedTableSet.has(join.fromTableFqn)) {
-        throw new Error(
-          `Invalid intent plan: join references unselected table "${join.fromTableFqn}".`,
-        );
-      }
-
-      if (!selectedTableSet.has(join.toTableFqn)) {
-        throw new Error(
-          `Invalid intent plan: join references unselected table "${join.toTableFqn}".`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.mismatchedJoinColumnCount(
+            join.fromTableFqn,
+            join.toTableFqn,
+          ),
+        ]);
       }
 
       for (const columnName of join.fromColumns) {
@@ -545,6 +568,15 @@ export class AgentService {
           selectedTableSet,
           availableTableMap,
         );
+      }
+
+      if (!doesJoinMatchJoinOption(join, joinOptions)) {
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.joinNotAllowed(
+            join.fromTableFqn,
+            join.toTableFqn,
+          ),
+        ]);
       }
     }
 
@@ -568,22 +600,34 @@ export class AgentService {
       );
 
       if (!dimensionReferenceSet.has(this.toColumnReferenceKey(groupBy.tableFqn, groupBy.columnName))) {
-        throw new Error(
-          `Invalid intent plan: groupBy references ${groupBy.tableFqn}.${groupBy.columnName} which is not a planned dimension.`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.groupByNotDimension(
+            groupBy.tableFqn,
+            groupBy.columnName,
+          ),
+        ]);
       }
     }
 
     for (const orderBy of plan.orderBy) {
       if (!outputAliasSet.has(orderBy.alias)) {
-        throw new Error(
-          `Invalid intent plan: orderBy.alias references unknown output alias "${orderBy.alias}".`,
-        );
+        this.throwIntentPlanConstraintViolation([
+          INTENT_PLAN_VALIDATION_VIOLATIONS.unknownOrderByAlias(orderBy.alias),
+        ]);
       }
     }
 
     if (plan.limit !== null && plan.limit <= 0) {
-      throw new Error('Invalid intent plan: limit must be positive when provided.');
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.invalidLimit(),
+      ]);
+    }
+
+    const disconnectedTables = this.getDisconnectedSelectedTables(plan);
+    if (disconnectedTables.length > 0) {
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.disconnectedSelectedTables(disconnectedTables),
+      ]);
     }
 
     return plan;
@@ -900,28 +944,37 @@ export class AgentService {
     availableTableMap: Map<string, SchemaContextTable>,
   ): void {
     if (!selectedTableSet.has(tableFqn)) {
-      throw new Error(
-        `Invalid intent plan: ${referenceLabel} references unselected table "${tableFqn}".`,
-      );
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.unknownSelectedTableReference(
+          referenceLabel,
+          tableFqn,
+        ),
+      ]);
     }
 
     const table = availableTableMap.get(tableFqn);
     if (!table) {
-      throw new Error(
-        `Invalid intent plan: ${referenceLabel} references unknown table "${tableFqn}".`,
-      );
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.unknownSelectedTable(tableFqn),
+      ]);
     }
 
     if (!table.columns.includes(columnName)) {
-      throw new Error(
-        `Invalid intent plan: ${referenceLabel} references unknown column "${tableFqn}.${columnName}".`,
-      );
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.unknownSelectedColumnReference(
+          referenceLabel,
+          tableFqn,
+          columnName,
+        ),
+      ]);
     }
   }
 
   private assertUniqueOutputAlias(alias: string, outputAliasSet: Set<string>): void {
     if (outputAliasSet.has(alias)) {
-      throw new Error(`Invalid intent plan: duplicate output alias "${alias}".`);
+      this.throwIntentPlanConstraintViolation([
+        INTENT_PLAN_VALIDATION_VIOLATIONS.duplicateOutputAlias(alias),
+      ]);
     }
 
     outputAliasSet.add(alias);
@@ -929,5 +982,49 @@ export class AgentService {
 
   private toColumnReferenceKey(tableFqn: string, columnName: string): string {
     return `${tableFqn}.${columnName}`;
+  }
+
+  private getDisconnectedSelectedTables(plan: AgentIntentPlan): string[] {
+    if (plan.selectedTables.length <= 1) {
+      return [];
+    }
+
+    const adjacency = new Map<string, Set<string>>();
+    for (const tableFqn of plan.selectedTables) {
+      adjacency.set(tableFqn, new Set<string>());
+    }
+
+    for (const join of plan.joins) {
+      adjacency.get(join.fromTableFqn)?.add(join.toTableFqn);
+      adjacency.get(join.toTableFqn)?.add(join.fromTableFqn);
+    }
+
+    const [startTable] = plan.selectedTables;
+    const visited = new Set<string>();
+    const queue = startTable ? [startTable] : [];
+
+    while (queue.length > 0) {
+      const tableFqn = queue.shift();
+      if (!tableFqn || visited.has(tableFqn)) {
+        continue;
+      }
+
+      visited.add(tableFqn);
+      for (const neighbour of adjacency.get(tableFqn) ?? []) {
+        if (!visited.has(neighbour)) {
+          queue.push(neighbour);
+        }
+      }
+    }
+
+    return plan.selectedTables.filter((tableFqn) => !visited.has(tableFqn));
+  }
+
+  private throwIntentPlanConstraintViolation(
+    violations: IntentPlanValidationViolation[],
+  ): never {
+    throw new Error(
+      `${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:${JSON.stringify(violations)}`,
+    );
   }
 }

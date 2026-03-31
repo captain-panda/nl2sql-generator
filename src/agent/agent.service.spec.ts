@@ -1,9 +1,30 @@
+import { buildSchemaJoinOptionKey } from '@common/utils';
+
 import { AgentService } from './agent.service';
 
 describe('AgentService', () => {
+  const childParentJoinOption = {
+    optionKey: buildSchemaJoinOptionKey({
+      fromTableFqn: 'spider_meta.child',
+      fromColumns: ['parent_id', 'parent_seq'],
+      toTableFqn: 'spider_meta.parent',
+      toColumns: ['id', 'seq'],
+    }),
+    source: 'foreign_key' as const,
+    fromTableFqn: 'spider_meta.child',
+    fromColumns: ['parent_id', 'parent_seq'],
+    toTableFqn: 'spider_meta.parent',
+    toColumns: ['id', 'seq'],
+    constraintName: 'child_parent_fk',
+  };
+
   const baseInput = {
     prompt: 'Show child rows joined with parent rows',
     title: 'Join report',
+    queryComplexityProfile: {
+      level: 'complex' as const,
+      matchedCueIds: ['join_relation'],
+    },
     availableTables: [
       {
         tableFqn: 'spider_meta.child',
@@ -44,6 +65,7 @@ describe('AgentService', () => {
         toColumns: ['id', 'seq'],
       },
     ],
+    joinOptions: [childParentJoinOption],
     uniqueKeys: [
       {
         tableFqn: 'spider_meta.child',
@@ -286,6 +308,16 @@ describe('AgentService', () => {
     expect(plannerPrompt).toContain(
       'Use the provided foreign-key mappings when joins are required.',
     );
+    expect(plannerPrompt).toContain('Candidate join options:');
+    expect(plannerPrompt).toContain(
+      '[foreign_key:child_parent_fk] spider_meta.child(parent_id, parent_seq) -> spider_meta.parent(id, seq)',
+    );
+    expect(plannerPrompt).toContain(
+      'For complex requests, select joins only from the Candidate join options section below.',
+    );
+    expect(plannerPrompt).toContain(
+      'Do not infer join paths from prose descriptions, identifier similarity, or generic table.id conventions.',
+    );
 
     const sqlPayload = responsesParse.mock.calls[1][0];
     expect(sqlPayload.store).toBe(false);
@@ -303,6 +335,7 @@ describe('AgentService', () => {
     expect(sqlPayload.input).toContain('"selectedTables": [');
     expect(sqlPayload.input).toContain('"spider_meta.child"');
     expect(sqlPayload.input).toContain('Do not deviate from the validated intent plan.');
+    expect(sqlPayload.instructions).toContain('Candidate join options:');
   });
 
   it('lists date-only and date-and-time fields in the planner prompt', async () => {
@@ -332,6 +365,7 @@ describe('AgentService', () => {
         },
         baseInput.availableTables[1],
       ],
+      joinOptions: [],
     });
 
     const plannerPrompt = responsesParse.mock.calls[0][0].instructions as string;
@@ -414,6 +448,7 @@ describe('AgentService', () => {
       ],
       primaryKeys: [],
       foreignKeys: [],
+      joinOptions: [],
       uniqueKeys: [],
       checkConstraints: [],
       exclusionConstraints: [],
@@ -472,6 +507,7 @@ describe('AgentService', () => {
       ],
       primaryKeys: [],
       foreignKeys: [],
+      joinOptions: [],
       uniqueKeys: [],
       checkConstraints: [],
       exclusionConstraints: [],
@@ -616,7 +652,7 @@ describe('AgentService', () => {
     const { service, checkSql } = createService({ responsesParse });
 
     await expect(service.generateSql(baseInput)).rejects.toThrow(
-      'Failed to generate SQL: Invalid intent plan: selectedTables contains unknown table "spider_meta.missing".',
+      /^SQL_CONSTRAINT_VIOLATION:/,
     );
 
     expect(responsesParse).toHaveBeenCalledTimes(1);
@@ -638,7 +674,7 @@ describe('AgentService', () => {
     const { service, checkSql } = createService({ responsesParse });
 
     await expect(service.generateSql(baseInput)).rejects.toThrow(
-      'Failed to generate SQL: Invalid intent plan: dimension references unknown column "spider_meta.child.missing_column".',
+      /^SQL_CONSTRAINT_VIOLATION:/,
     );
 
     expect(responsesParse).toHaveBeenCalledTimes(1);
@@ -659,7 +695,7 @@ describe('AgentService', () => {
     const { service, checkSql } = createService({ responsesParse });
 
     await expect(service.generateSql(baseInput)).rejects.toThrow(
-      'Failed to generate SQL: Invalid intent plan: orderBy.alias references unknown output alias "unknown_alias".',
+      /^SQL_CONSTRAINT_VIOLATION:/,
     );
 
     expect(responsesParse).toHaveBeenCalledTimes(1);
@@ -692,5 +728,60 @@ describe('AgentService', () => {
     await expect(service.generateSql(baseInput)).rejects.toThrow(
       'Failed to generate SQL: OpenAI response did not contain parsed output.',
     );
+  });
+
+  it('rejects joins that do not match the enumerated candidate join options', async () => {
+    const responsesParse = jest.fn().mockResolvedValueOnce({
+      output_parsed: createIntentPlan({
+        joins: [
+          {
+            fromTableFqn: 'spider_meta.child',
+            toTableFqn: 'spider_meta.parent',
+            fromColumns: ['parent_id'],
+            toColumns: ['id'],
+            joinType: 'inner',
+          },
+        ],
+      }),
+    });
+    const { service, checkSql } = createService({ responsesParse });
+
+    await expect(service.generateSql(baseInput)).rejects.toThrow(
+      /^SQL_CONSTRAINT_VIOLATION:/,
+    );
+
+    expect(responsesParse).toHaveBeenCalledTimes(1);
+    expect(checkSql).not.toHaveBeenCalled();
+  });
+
+  it('rejects selected tables that do not form one connected join graph', async () => {
+    const responsesParse = jest.fn().mockResolvedValueOnce({
+      output_parsed: createIntentPlan({
+        selectedTables: ['spider_meta.child', 'spider_meta.parent', 'spider_meta.orphan'],
+      }),
+    });
+    const { service, checkSql } = createService({ responsesParse });
+
+    await expect(
+      service.generateSql({
+        ...baseInput,
+        availableTables: [
+          ...baseInput.availableTables,
+          {
+            tableFqn: 'spider_meta.orphan',
+            schemaName: 'spider_meta',
+            tableName: 'orphan',
+            description: 'Orphan table.',
+            columns: ['id'],
+            columnTypes: {
+              id: 'integer',
+            } as Record<string, string>,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/^SQL_CONSTRAINT_VIOLATION:/);
+
+    expect(responsesParse).toHaveBeenCalledTimes(1);
+    expect(checkSql).not.toHaveBeenCalled();
   });
 });

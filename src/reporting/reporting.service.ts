@@ -17,7 +17,7 @@ import {
   createBasePhoenixEvalRecord,
 } from '@common/evals/phoenix-eval';
 import { ReportExecuteResponse } from '@common/types';
-import { getErrorMessage } from '@common/utils';
+import { classifyPromptComplexity, getErrorMessage } from '@common/utils';
 
 import { AgentService } from '../agent/agent.service';
 import { SqlGuardService } from '../sql-guard/sql-guard.service';
@@ -55,8 +55,12 @@ export class ReportingService {
     }
 
     try {
+      const queryComplexityProfile = classifyPromptComplexity(prompt);
       const schemaContextStartMs = Date.now();
-      const schemaContext = await this.schemaContextService.getContextForPrompt(prompt);
+      const schemaContext = await this.schemaContextService.getContextForPrompt(
+        prompt,
+        queryComplexityProfile,
+      );
       const availableTables = schemaContext.tables;
       const selectedSchemas =
         this.schemaContextService.getSchemaNamesFromTables(availableTables);
@@ -127,9 +131,11 @@ export class ReportingService {
           const agentOutput = await this.agentService.generateSql({
             prompt,
             title,
+            queryComplexityProfile,
             availableTables,
             primaryKeys: schemaContext.primaryKeys,
             foreignKeys: schemaContext.foreignKeys,
+            joinOptions: schemaContext.joinOptions,
             uniqueKeys: schemaContext.uniqueKeys,
             checkConstraints: schemaContext.checkConstraints,
             exclusionConstraints: schemaContext.exclusionConstraints,

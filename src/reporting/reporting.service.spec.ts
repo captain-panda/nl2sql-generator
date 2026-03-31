@@ -49,6 +49,7 @@ describe('ReportingService', () => {
       },
     ],
     foreignKeys: [],
+    joinOptions: [],
     uniqueKeys: [],
     checkConstraints: [],
     exclusionConstraints: [],
@@ -159,7 +160,7 @@ describe('ReportingService', () => {
   }
 
   it('executes the pipeline and traces prompt, raw sql, and normalized sql', async () => {
-    const { service, agentService, sqlGuardService } = createService({
+    const { service, agentService, schemaContextService, sqlGuardService } = createService({
       normalizedSql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
     });
 
@@ -182,14 +183,23 @@ describe('ReportingService', () => {
     expect(agentService.generateSql).toHaveBeenCalledWith({
       prompt,
       title: 'Spider KPI report',
+      queryComplexityProfile: {
+        level: 'complex',
+        matchedCueIds: ['ranking'],
+      },
       availableTables: baseSchemaContext.tables,
       primaryKeys: baseSchemaContext.primaryKeys,
       foreignKeys: baseSchemaContext.foreignKeys,
+      joinOptions: baseSchemaContext.joinOptions,
       uniqueKeys: baseSchemaContext.uniqueKeys,
       checkConstraints: baseSchemaContext.checkConstraints,
       exclusionConstraints: baseSchemaContext.exclusionConstraints,
       columnRules: baseSchemaContext.columnRules,
       schemaSummaries: baseSchemaContext.schemaSummaries,
+    });
+    expect(schemaContextService.getContextForPrompt).toHaveBeenCalledWith(prompt, {
+      level: 'complex',
+      matchedCueIds: ['ranking'],
     });
     expect(sqlGuardService.validateAndNormalize).toHaveBeenCalledWith(
       'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
@@ -278,6 +288,7 @@ describe('ReportingService', () => {
         ],
         primaryKeys: [],
         foreignKeys: [],
+        joinOptions: [],
         uniqueKeys: [],
         checkConstraints: [],
         exclusionConstraints: [],
@@ -326,6 +337,7 @@ describe('ReportingService', () => {
         ],
         primaryKeys: [],
         foreignKeys: [],
+        joinOptions: [],
         uniqueKeys: [],
         checkConstraints: [],
         exclusionConstraints: [],

@@ -3,12 +3,22 @@ import OpenAI from 'openai';
 
 import { EnvService } from '@common/config/env';
 import {
+  QUERY_COMPLEXITY_LEVELS,
+  QUERY_COMPLEXITY_RETRIEVAL_PROFILES,
+} from '@common/constants';
+import {
   EmbeddedContextItem,
   EmbeddedContextItemType,
+  QueryComplexityProfile,
   SchemaContextGraph,
   SchemaContextTable,
 } from '@common/types';
-import { toPgVectorLiteral } from '@common/utils';
+import {
+  buildSchemaJoinOptions,
+  classifyPromptComplexity,
+  scopeSchemaJoinOptions,
+  toPgVectorLiteral,
+} from '@common/utils';
 
 import { buildEmbeddedContextItems } from './context-embedding.util';
 import { PostgresService } from './postgres.service';
@@ -41,7 +51,6 @@ interface ContextEmbeddingResult {
   description: string;
 }
 
-const SCHEMA_SELECTION_TOP_K = 2;
 const CONTEXT_EMBEDDING_AVAILABILITY_CACHE_TTL_MS = 60_000;
 const CONTEXT_EMBEDDINGS_TABLE_FQN = 'public.report_context_embeddings';
 const CONTEXT_EMBEDDING_BATCH_SIZE = 32;
@@ -90,15 +99,23 @@ export class SchemaContextService implements OnModuleInit {
 
     const catalog = this.summaryCatalogService.getValidatedCatalog(graph.tables);
     const tables = applyTableDescriptionsFromCatalog(graph.tables, catalog);
+    const joinOptions = buildSchemaJoinOptions(
+      graph.foreignKeys,
+      catalog.businessKeyJoins,
+    );
 
     return {
       ...graph,
       tables,
+      joinOptions,
       schemaSummaries: buildSchemaSummariesFromCatalog(tables, catalog),
     };
   }
 
-  async getContextForPrompt(prompt: string): Promise<SchemaContextGraph> {
+  async getContextForPrompt(
+    prompt: string,
+    queryComplexityProfile?: QueryComplexityProfile,
+  ): Promise<SchemaContextGraph> {
     const startMs = Date.now();
     const allowedGraph = await this.getAllowedSchemaGraph();
     if (!allowedGraph.tables.length) {
@@ -106,11 +123,14 @@ export class SchemaContextService implements OnModuleInit {
       return this.buildEmptyGraph();
     }
 
+    const complexityProfile = queryComplexityProfile ?? classifyPromptComplexity(prompt);
+
     let tables = allowedGraph.tables;
     if (prompt.trim()) {
       const retrievedTables = await this.getRetrievedTablesForPrompt(
         prompt,
         allowedGraph.tables,
+        complexityProfile,
       );
       if (retrievedTables.length > 0) {
         tables = retrievedTables;
@@ -125,6 +145,7 @@ export class SchemaContextService implements OnModuleInit {
 
     const selectedTableSet = new Set(tables.map((table) => table.tableFqn));
     const selectedSchemaSet = new Set(tables.map((table) => table.schemaName));
+    const joinOptions = scopeSchemaJoinOptions(allowedGraph.joinOptions, selectedTableSet);
     const primaryKeys = allowedGraph.primaryKeys.filter((primaryKey) =>
       selectedTableSet.has(primaryKey.tableFqn),
     );
@@ -155,13 +176,14 @@ export class SchemaContextService implements OnModuleInit {
         selectedSchemaSet,
       )
         .sort((left, right) => left.localeCompare(right))
-        .join(',') || 'none'} selectedSchemaCount=${selectedSchemaSet.size} tableCount=${tables.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length} schemaSummaryCount=${schemaSummaries.length}`,
+        .join(',') || 'none'} selectedSchemaCount=${selectedSchemaSet.size} tableCount=${tables.length} joinOptionCount=${joinOptions.length} primaryKeyCount=${primaryKeys.length} foreignKeyCount=${foreignKeys.length} uniqueKeyCount=${uniqueKeys.length} checkConstraintCount=${checkConstraints.length} exclusionConstraintCount=${exclusionConstraints.length} columnRuleCount=${columnRules.length} schemaSummaryCount=${schemaSummaries.length} queryComplexity=${complexityProfile.level}`,
     );
 
     return {
       tables,
       primaryKeys,
       foreignKeys,
+      joinOptions,
       uniqueKeys,
       checkConstraints,
       exclusionConstraints,
@@ -170,8 +192,11 @@ export class SchemaContextService implements OnModuleInit {
     };
   }
 
-  async getTablesForPrompt(prompt: string): Promise<SchemaContextTable[]> {
-    const context = await this.getContextForPrompt(prompt);
+  async getTablesForPrompt(
+    prompt: string,
+    queryComplexityProfile?: QueryComplexityProfile,
+  ): Promise<SchemaContextTable[]> {
+    const context = await this.getContextForPrompt(prompt, queryComplexityProfile);
     return context.tables;
   }
 
@@ -498,17 +523,28 @@ export class SchemaContextService implements OnModuleInit {
   private async getRetrievedTablesForPrompt(
     prompt: string,
     allTables: SchemaContextTable[],
+    queryComplexityProfile: QueryComplexityProfile,
   ): Promise<SchemaContextTable[]> {
     const allSchemas = getSchemaNamesFromTables(allTables);
     const allSchemaSet = new Set(allSchemas);
+    const retrievalProfile =
+      QUERY_COMPLEXITY_RETRIEVAL_PROFILES[queryComplexityProfile.level];
+    const tableRetrievalLimit =
+      queryComplexityProfile.level === QUERY_COMPLEXITY_LEVELS.SIMPLE
+        ? Math.min(
+            QUERY_COMPLEXITY_RETRIEVAL_PROFILES[QUERY_COMPLEXITY_LEVELS.SIMPLE]
+              .tableSelectionTopK,
+            this.envService.config.PGVECTOR_TOP_K,
+          )
+        : this.envService.config.PGVECTOR_TOP_K;
     const schemaRetrievalLimit = Math.max(
-      SCHEMA_SELECTION_TOP_K,
-      this.envService.config.PGVECTOR_TOP_K,
+      retrievalProfile.schemaSelectionTopK,
+      tableRetrievalLimit,
     );
 
     try {
       this.logger.debug(
-        `Hybrid context retrieval started. promptLength=${prompt.length} schemaCount=${allSchemas.length} tableCount=${allTables.length} schemaRetrievalLimit=${schemaRetrievalLimit} tableRetrievalLimit=${this.envService.config.PGVECTOR_TOP_K}`,
+        `Hybrid context retrieval started. promptLength=${prompt.length} schemaCount=${allSchemas.length} tableCount=${allTables.length} schemaRetrievalLimit=${schemaRetrievalLimit} tableRetrievalLimit=${tableRetrievalLimit} queryComplexity=${queryComplexityProfile.level}`,
       );
 
       const contextEmbeddingsAvailable = await this.hasContextEmbeddingsAvailable();
@@ -560,7 +596,7 @@ export class SchemaContextService implements OnModuleInit {
         }
 
         selectedSchemas.push(schemaName);
-        if (selectedSchemas.length >= SCHEMA_SELECTION_TOP_K) {
+        if (selectedSchemas.length >= retrievalProfile.schemaSelectionTopK) {
           break;
         }
       }
@@ -591,7 +627,7 @@ export class SchemaContextService implements OnModuleInit {
           ORDER BY embedding <=> $3::vector
           LIMIT $4
         `,
-        [selectedSchemas, tableFqns, vectorLiteral, this.envService.config.PGVECTOR_TOP_K],
+        [selectedSchemas, tableFqns, vectorLiteral, tableRetrievalLimit],
       );
 
       if (!tableRows.rows.length) {
@@ -737,6 +773,7 @@ export class SchemaContextService implements OnModuleInit {
       tables: [],
       primaryKeys: [],
       foreignKeys: [],
+      joinOptions: [],
       uniqueKeys: [],
       checkConstraints: [],
       exclusionConstraints: [],
