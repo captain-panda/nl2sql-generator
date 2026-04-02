@@ -23,6 +23,20 @@ import { AgentService } from '../agent/agent.service';
 import { SqlGuardService } from '../sql-guard/sql-guard.service';
 
 const phoenixTracer = trace.getTracer('nl2sql-report-generator');
+const RETRYABLE_QUERY_EXECUTION_ERROR_CODES = new Set([
+  '42601',
+  '42702',
+  '42703',
+  '42803',
+  '42804',
+  '42846',
+  '42883',
+  '42P01',
+  '42P10',
+  '22P02',
+  '22007',
+  '22008',
+]);
 
 @Injectable()
 export class ReportingService {
@@ -88,6 +102,18 @@ export class ReportingService {
         let latestRawSql: string | undefined;
         let latestNormalizedSql: string | undefined;
         let latestSummary: string | undefined;
+        const agentInput = {
+          prompt,
+          title,
+          availableTables,
+          primaryKeys: schemaContext.primaryKeys,
+          foreignKeys: schemaContext.foreignKeys,
+          uniqueKeys: schemaContext.uniqueKeys,
+          checkConstraints: schemaContext.checkConstraints,
+          exclusionConstraints: schemaContext.exclusionConstraints,
+          columnRules: schemaContext.columnRules,
+          schemaSummaries: schemaContext.schemaSummaries,
+        };
 
         const updatePhoenixSpan = (attributes?: {
           rawSql?: string;
@@ -124,18 +150,7 @@ export class ReportingService {
 
         try {
           const sqlGenerationStartMs = Date.now();
-          const agentOutput = await this.agentService.generateSql({
-            prompt,
-            title,
-            availableTables,
-            primaryKeys: schemaContext.primaryKeys,
-            foreignKeys: schemaContext.foreignKeys,
-            uniqueKeys: schemaContext.uniqueKeys,
-            checkConstraints: schemaContext.checkConstraints,
-            exclusionConstraints: schemaContext.exclusionConstraints,
-            columnRules: schemaContext.columnRules,
-            schemaSummaries: schemaContext.schemaSummaries,
-          });
+          let agentOutput = await this.agentService.generateSql(agentInput);
           this.logger.debug(
             `SQL generated. durationMs=${Date.now() - sqlGenerationStartMs} sql=${agentOutput.sql}`,
           );
@@ -144,41 +159,94 @@ export class ReportingService {
             summary: agentOutput.summary,
           });
 
-          const sqlValidationStartMs = Date.now();
-          const sql = this.sqlGuardService.validateAndNormalize(
-            agentOutput.sql,
-            availableTables,
-          );
-          this.logger.debug(
-            `SQL validated. durationMs=${Date.now() - sqlValidationStartMs} allowlistedTableCount=${availableTables.length} normalizedSql=${sql}`,
-          );
-          updatePhoenixSpan({
-            normalizedSql: sql,
-            success: true,
-          });
+          let executionAwareRetryConsumed = false;
 
-          const queryExecutionStartMs = Date.now();
-          const queryResult = await this.postgresService.executeReportQuery(sql);
-          this.logger.log(
-            `Report query executed. durationMs=${Date.now() - queryExecutionStartMs} rowCount=${queryResult.rowCount}`,
-          );
-          if (this.envService.shouldLogResultRows) {
-            this.logger.debug(`Result rows: ${JSON.stringify(queryResult.rows)}`);
+          while (true) {
+            let sql: string;
+
+            try {
+              const sqlValidationStartMs = Date.now();
+              sql = this.sqlGuardService.validateAndNormalize(
+                agentOutput.sql,
+                availableTables,
+              );
+              this.logger.debug(
+                `SQL validated. durationMs=${Date.now() - sqlValidationStartMs} allowlistedTableCount=${availableTables.length} normalizedSql=${sql}`,
+              );
+              updatePhoenixSpan({
+                normalizedSql: sql,
+                success: true,
+              });
+            } catch (error) {
+              const message = getErrorMessage(error);
+              if (
+                !executionAwareRetryConsumed &&
+                !this.isConstraintViolationError(message)
+              ) {
+                executionAwareRetryConsumed = true;
+                agentOutput = await this.repairAgentOutput({
+                  agentInput,
+                  agentOutput,
+                  failureStage: 'sql_validation',
+                  failureMessage: message,
+                });
+                updatePhoenixSpan({
+                  rawSql: agentOutput.sql,
+                  summary: agentOutput.summary,
+                });
+                continue;
+              }
+
+              throw error;
+            }
+
+            try {
+              const queryExecutionStartMs = Date.now();
+              const queryResult = await this.postgresService.executeReportQuery(sql);
+              this.logger.log(
+                `Report query executed. durationMs=${Date.now() - queryExecutionStartMs} rowCount=${queryResult.rowCount}`,
+              );
+              if (this.envService.shouldLogResultRows) {
+                this.logger.debug(`Result rows: ${JSON.stringify(queryResult.rows)}`);
+              }
+
+              span.setStatus({ code: SpanStatusCode.OK });
+              this.logger.log(`Report execution completed.`);
+              return {
+                status: 'COMPLETED' as const,
+                result: {
+                  summary:
+                    agentOutput.summary ??
+                    `Report generated successfully with ${queryResult.rowCount} rows.`,
+                  sql,
+                  rowCount: queryResult.rowCount,
+                  rows: queryResult.rows,
+                },
+              };
+            } catch (error) {
+              const message = getErrorMessage(error);
+              if (
+                !executionAwareRetryConsumed &&
+                this.isRetryableQueryExecutionError(error)
+              ) {
+                executionAwareRetryConsumed = true;
+                agentOutput = await this.repairAgentOutput({
+                  agentInput,
+                  agentOutput,
+                  failureStage: 'query_execution',
+                  failureMessage: message,
+                  normalizedSql: sql,
+                });
+                updatePhoenixSpan({
+                  rawSql: agentOutput.sql,
+                  summary: agentOutput.summary,
+                });
+                continue;
+              }
+
+              throw error;
+            }
           }
-
-          span.setStatus({ code: SpanStatusCode.OK });
-          this.logger.log(`Report execution completed.`);
-          return {
-            status: 'COMPLETED' as const,
-            result: {
-              summary:
-                agentOutput.summary ??
-                `Report generated successfully with ${queryResult.rowCount} rows.`,
-              sql,
-              rowCount: queryResult.rowCount,
-              rows: queryResult.rows,
-            },
-          };
         } catch (error) {
           const message = getErrorMessage(error);
           updatePhoenixSpan({
@@ -220,5 +288,50 @@ export class ReportingService {
       (errorCode) =>
         message === errorCode || message.startsWith(`${errorCode}:`),
     );
+  }
+
+  private isConstraintViolationError(message: string): boolean {
+    return (
+      message === ERROR_CODES.SQL_CONSTRAINT_VIOLATION ||
+      message.startsWith(`${ERROR_CODES.SQL_CONSTRAINT_VIOLATION}:`)
+    );
+  }
+
+  private isRetryableQueryExecutionError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') {
+      return false;
+    }
+
+    const maybePgError = error as { code?: unknown };
+    return (
+      typeof maybePgError.code === 'string' &&
+      RETRYABLE_QUERY_EXECUTION_ERROR_CODES.has(maybePgError.code)
+    );
+  }
+
+  private async repairAgentOutput(args: {
+    agentInput: Parameters<AgentService['generateSql']>[0];
+    agentOutput: Awaited<ReturnType<AgentService['generateSql']>>;
+    failureStage: 'sql_validation' | 'query_execution';
+    failureMessage: string;
+    normalizedSql?: string;
+  }): Promise<Awaited<ReturnType<AgentService['generateSql']>>> {
+    this.logger.warn(
+      `Execution-aware SQL repair triggered. failureStage=${args.failureStage} failureMessage=${args.failureMessage} normalizedSqlProvided=${Boolean(args.normalizedSql)}`,
+    );
+
+    const repairedOutput = await this.agentService.repairSql({
+      ...args.agentInput,
+      failedSql: args.agentOutput.sql,
+      failureStage: args.failureStage,
+      failureMessage: args.failureMessage,
+      ...(args.normalizedSql ? { normalizedSql: args.normalizedSql } : {}),
+    });
+
+    this.logger.debug(
+      `Execution-aware SQL repair completed. failureStage=${args.failureStage} repairedSql=${repairedOutput.sql}`,
+    );
+
+    return repairedOutput;
   }
 }

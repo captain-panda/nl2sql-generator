@@ -79,10 +79,16 @@ describe('ReportingService', () => {
     selectedSchemas?: string[];
     agentOutput?: { sql: string; summary?: string };
     agentError?: Error;
+    repairOutput?: { sql: string; summary?: string };
+    repairError?: Error;
     normalizedSql?: string;
     sqlGuardError?: Error;
     queryResult?: { rowCount: number; rows: Array<Record<string, unknown>> };
     queryError?: Error;
+    generateSqlMock?: jest.Mock;
+    repairSqlMock?: jest.Mock;
+    validateAndNormalizeMock?: jest.Mock;
+    executeReportQueryMock?: jest.Mock;
   }) {
     const envService = {
       shouldLogPromptText: false,
@@ -103,41 +109,57 @@ describe('ReportingService', () => {
     };
 
     const agentService = {
-      generateSql: overrides?.agentError
-        ? jest.fn().mockRejectedValue(overrides.agentError)
-        : jest.fn().mockResolvedValue(
-            overrides?.agentOutput ?? {
-              sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
-              summary: 'Top databases by query count.',
-            },
-          ),
+      generateSql:
+        overrides?.generateSqlMock ??
+        (overrides?.agentError
+          ? jest.fn().mockRejectedValue(overrides.agentError)
+          : jest.fn().mockResolvedValue(
+              overrides?.agentOutput ?? {
+                sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+                summary: 'Top databases by query count.',
+              },
+            )),
+      repairSql:
+        overrides?.repairSqlMock ??
+        (overrides?.repairError
+          ? jest.fn().mockRejectedValue(overrides.repairError)
+          : jest.fn().mockResolvedValue(
+              overrides?.repairOutput ?? {
+                sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+                summary: 'Top databases by query count.',
+              },
+            )),
     };
 
     const sqlGuardService = {
-      validateAndNormalize: overrides?.sqlGuardError
-        ? jest.fn().mockImplementation(() => {
-            throw overrides.sqlGuardError;
-          })
-        : jest
-            .fn()
-            .mockReturnValue(
-              overrides?.normalizedSql ??
-                'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
-            ),
+      validateAndNormalize:
+        overrides?.validateAndNormalizeMock ??
+        (overrides?.sqlGuardError
+          ? jest.fn().mockImplementation(() => {
+              throw overrides.sqlGuardError;
+            })
+          : jest
+              .fn()
+              .mockReturnValue(
+                overrides?.normalizedSql ??
+                  'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+              )),
     };
 
     const postgresService = {
-      executeReportQuery: overrides?.queryError
-        ? jest.fn().mockRejectedValue(overrides.queryError)
-        : jest.fn().mockResolvedValue(
-            overrides?.queryResult ?? {
-              rowCount: 2,
-              rows: [
-                { db_id: 'scholar', total_query_count: 569 },
-                { db_id: 'geo', total_query_count: 564 },
-              ],
-            },
-          ),
+      executeReportQuery:
+        overrides?.executeReportQueryMock ??
+        (overrides?.queryError
+          ? jest.fn().mockRejectedValue(overrides.queryError)
+          : jest.fn().mockResolvedValue(
+              overrides?.queryResult ?? {
+                rowCount: 2,
+                rows: [
+                  { db_id: 'scholar', total_query_count: 569 },
+                  { db_id: 'geo', total_query_count: 564 },
+                ],
+              },
+            )),
     };
 
     const service = new ReportingService(
@@ -236,35 +258,66 @@ describe('ReportingService', () => {
     expect(mockSpanEnd).toHaveBeenCalledTimes(1);
   });
 
-  it('returns bad request for SQL guard errors and traces the validation failure', async () => {
-    const sqlGuardError = new Error('SQL_DISALLOWED_TABLE:spider_meta.private_table');
-    const { service, postgresService } = createService({
+  it('retries once after a SQL validation failure and returns the repaired SQL', async () => {
+    const validateAndNormalizeMock = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('SQL_DISALLOWED_TABLE:spider_meta.private_table');
+      })
+      .mockReturnValueOnce(
+        'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+      );
+    const { service, agentService, postgresService, sqlGuardService } = createService({
       agentOutput: {
         sql: 'SELECT * FROM private_table',
+        summary: 'Broken SQL.',
       },
-      sqlGuardError,
+      repairOutput: {
+        sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+        summary: 'Repaired SQL.',
+      },
+      validateAndNormalizeMock,
     });
 
-    await expect(service.execute(prompt)).rejects.toBeInstanceOf(BadRequestException);
+    const response = await service.execute(prompt);
 
-    expect(postgresService.executeReportQuery).not.toHaveBeenCalled();
+    expect(response.status).toBe('COMPLETED');
+    expect(response.result.summary).toBe('Repaired SQL.');
+    expect(response.result.sql).toBe(
+      'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+    );
+    expect(agentService.generateSql).toHaveBeenCalledTimes(1);
+    expect(agentService.repairSql).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt,
+        failedSql: 'SELECT * FROM private_table',
+        failureStage: 'sql_validation',
+        failureMessage: 'SQL_DISALLOWED_TABLE:spider_meta.private_table',
+      }),
+    );
+    expect(sqlGuardService.validateAndNormalize).toHaveBeenCalledTimes(2);
+    expect(postgresService.executeReportQuery).toHaveBeenCalledTimes(1);
+
     const finalAttributes =
       mockSpanSetAttributes.mock.calls[mockSpanSetAttributes.mock.calls.length - 1][0];
-    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]).toBe('SELECT * FROM private_table');
-    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql]).toBeUndefined();
-    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.success]).toBe(false);
-    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.errorMessage]).toBe(
-      'SQL_DISALLOWED_TABLE:spider_meta.private_table',
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]).toBe(
+      'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
     );
-    expect(mockSpanSetStatus).toHaveBeenCalledWith({
-      code: 'ERROR',
-      message: 'SQL_DISALLOWED_TABLE:spider_meta.private_table',
-    });
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql]).toBe(
+      'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+    );
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.success]).toBe(true);
+    expect(mockSpanSetStatus).toHaveBeenCalledWith({ code: 'OK' });
     expect(mockSpanEnd).toHaveBeenCalledTimes(1);
   });
 
-  it('returns bad request for unknown-column SQL guard errors', async () => {
-    const { service } = createService({
+  it('returns bad request for retry-exhausted unknown-column SQL guard errors', async () => {
+    const validateAndNormalizeMock = jest
+      .fn()
+      .mockImplementation(() => {
+        throw new Error('SQL_UNKNOWN_COLUMN:public.customer.partnerid');
+      });
+    const { service, agentService } = createService({
       schemaContext: {
         tables: [
           {
@@ -293,7 +346,10 @@ describe('ReportingService', () => {
       agentOutput: {
         sql: 'SELECT c.partnerid FROM public.customer c',
       },
-      sqlGuardError: new Error('SQL_UNKNOWN_COLUMN:public.customer.partnerid'),
+      repairOutput: {
+        sql: 'SELECT c.partnerid FROM public.customer c',
+      },
+      validateAndNormalizeMock,
     });
 
     await expect(service.execute('How many customers belong to each partner?')).rejects.toMatchObject({
@@ -301,10 +357,13 @@ describe('ReportingService', () => {
         errorCode: ERROR_CODES.SQL_UNKNOWN_COLUMN,
       }),
     });
+
+    expect(agentService.generateSql).toHaveBeenCalledTimes(1);
+    expect(agentService.repairSql).toHaveBeenCalledTimes(1);
   });
 
   it('returns bad request for SQL constraint violations raised during generation', async () => {
-    const { service } = createService({
+    const { service, agentService } = createService({
       schemaContext: {
         tables: [
           {
@@ -359,10 +418,68 @@ describe('ReportingService', () => {
       code: 'ERROR',
       message: expect.stringContaining(ERROR_CODES.SQL_CONSTRAINT_VIOLATION),
     });
+    expect(agentService.repairSql).not.toHaveBeenCalled();
   });
 
-  it('returns internal server error for execution failures and traces the normalized sql', async () => {
-    const { service } = createService({
+  it('retries once after a retryable query execution failure and returns the repaired SQL', async () => {
+    const retryableQueryError = Object.assign(
+      new Error('column "bad_column" does not exist'),
+      { code: '42703' },
+    );
+    const validateAndNormalizeMock = jest
+      .fn()
+      .mockReturnValueOnce('SELECT bad_column FROM spider_meta.train_gold_pairs LIMIT 10;')
+      .mockReturnValueOnce(
+        'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+      );
+    const executeReportQueryMock = jest
+      .fn()
+      .mockRejectedValueOnce(retryableQueryError)
+      .mockResolvedValueOnce({
+        rowCount: 1,
+        rows: [{ db_id: 'scholar', sql_query: 'SELECT 1' }],
+      });
+    const { service, agentService, postgresService, sqlGuardService } = createService({
+      agentOutput: {
+        sql: 'SELECT bad_column FROM spider_meta.train_gold_pairs LIMIT 10',
+        summary: 'Broken execution SQL.',
+      },
+      repairOutput: {
+        sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+        summary: 'Execution repair.',
+      },
+      validateAndNormalizeMock,
+      executeReportQueryMock,
+    });
+
+    const response = await service.execute(prompt);
+
+    expect(response.status).toBe('COMPLETED');
+    expect(response.result.summary).toBe('Execution repair.');
+    expect(agentService.repairSql).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureStage: 'query_execution',
+        failureMessage: 'column "bad_column" does not exist',
+        failedSql: 'SELECT bad_column FROM spider_meta.train_gold_pairs LIMIT 10',
+        normalizedSql: 'SELECT bad_column FROM spider_meta.train_gold_pairs LIMIT 10;',
+      }),
+    );
+    expect(sqlGuardService.validateAndNormalize).toHaveBeenCalledTimes(2);
+    expect(postgresService.executeReportQuery).toHaveBeenCalledTimes(2);
+
+    const finalAttributes =
+      mockSpanSetAttributes.mock.calls[mockSpanSetAttributes.mock.calls.length - 1][0];
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.rawSql]).toBe(
+      'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+    );
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.normalizedSql]).toBe(
+      'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+    );
+    expect(finalAttributes[PHOENIX_EVAL_ATTRIBUTE_KEYS.success]).toBe(true);
+  });
+
+  it('returns internal server error for non-retryable execution failures and traces the normalized sql', async () => {
+    const { service, agentService } = createService({
       agentOutput: {
         sql: 'SELECT * FROM spider_meta.train_gold_pairs LIMIT 10',
       },
@@ -389,5 +506,42 @@ describe('ReportingService', () => {
       message: 'database temporarily unavailable',
     });
     expect(mockSpanEnd).toHaveBeenCalledTimes(1);
+    expect(agentService.repairSql).not.toHaveBeenCalled();
+  });
+
+  it('uses a single outer retry budget across validation and execution failures', async () => {
+    const validateAndNormalizeMock = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('SQL_UNKNOWN_COLUMN:spider_meta.train_gold_pairs.bad_col');
+      })
+      .mockReturnValueOnce(
+        'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10;',
+      );
+    const retryableQueryError = Object.assign(
+      new Error('column "bad_column" does not exist'),
+      { code: '42703' },
+    );
+    const executeReportQueryMock = jest
+      .fn()
+      .mockRejectedValueOnce(retryableQueryError);
+    const { service, agentService, postgresService, sqlGuardService } = createService({
+      agentOutput: {
+        sql: 'SELECT bad_col FROM spider_meta.train_gold_pairs',
+        summary: 'Initial SQL.',
+      },
+      repairOutput: {
+        sql: 'SELECT db_id, sql_query FROM spider_meta.train_gold_pairs LIMIT 10',
+        summary: 'Validation repair.',
+      },
+      validateAndNormalizeMock,
+      executeReportQueryMock,
+    });
+
+    await expect(service.execute(prompt)).rejects.toBeInstanceOf(InternalServerErrorException);
+
+    expect(agentService.repairSql).toHaveBeenCalledTimes(1);
+    expect(sqlGuardService.validateAndNormalize).toHaveBeenCalledTimes(2);
+    expect(postgresService.executeReportQuery).toHaveBeenCalledTimes(1);
   });
 });

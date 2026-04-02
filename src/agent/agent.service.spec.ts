@@ -455,6 +455,97 @@ describe('AgentService', () => {
     expect(checkSql).toHaveBeenCalledTimes(2);
   });
 
+  it('includes failure stage, failure message, failed sql, and normalized sql in the repair prompt', async () => {
+    const { service, responsesParse, checkSql } = createService();
+
+    const result = await service.repairSql({
+      ...baseInput,
+      failedSql: 'SELECT bad_column FROM spider_meta.child',
+      failureStage: 'query_execution',
+      failureMessage: 'column "bad_column" does not exist',
+      normalizedSql: 'SELECT bad_column FROM spider_meta.child LIMIT 1000;',
+    });
+
+    expect(result).toEqual({
+      sql: 'SELECT 1',
+      summary: 'Health check query.',
+    });
+    expect(checkSql).toHaveBeenCalledWith(
+      'SELECT 1',
+      baseInput.foreignKeys,
+      baseInput.availableTables,
+    );
+
+    const repairUserPrompt = responsesParse.mock.calls[0][0].input as string;
+    expect(repairUserPrompt).toContain('Generate SQL and a short summary sentence for the report.');
+    expect(repairUserPrompt).toContain('The previous SQL failed after generation.');
+    expect(repairUserPrompt).toContain('Failure stage: query_execution');
+    expect(repairUserPrompt).toContain(
+      'Failure message: column "bad_column" does not exist',
+    );
+    expect(repairUserPrompt).toContain('Failed SQL:');
+    expect(repairUserPrompt).toContain('SELECT bad_column FROM spider_meta.child');
+    expect(repairUserPrompt).toContain('Normalized SQL executed by the system:');
+    expect(repairUserPrompt).toContain(
+      'SELECT bad_column FROM spider_meta.child LIMIT 1000;',
+    );
+  });
+
+  it('retries repaired SQL once with deterministic violation feedback and returns the repaired retry SQL', async () => {
+    const responsesParse = jest
+      .fn()
+      .mockResolvedValueOnce({
+        output_parsed: {
+          sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id',
+          summary: 'Initial repair candidate.',
+        },
+      })
+      .mockResolvedValueOnce({
+        output_parsed: {
+          sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
+          summary: 'Fixed repair candidate.',
+        },
+      });
+
+    const checkSql = jest
+      .fn()
+      .mockReturnValueOnce([
+        {
+          code: 'FK_COMPOSITE_PARTIAL_JOIN',
+          message: 'Composite FK missing one key pair.',
+        },
+      ])
+      .mockReturnValueOnce([]);
+
+    const { service } = createService({ responsesParse, checkSql });
+
+    const result = await service.repairSql({
+      ...baseInput,
+      failedSql: 'SELECT parent_id FROM spider_meta.child',
+      failureStage: 'sql_validation',
+      failureMessage: 'SQL_UNKNOWN_COLUMN:spider_meta.child.parentid',
+    });
+
+    expect(result).toEqual({
+      sql: 'SELECT * FROM spider_meta.child c JOIN spider_meta.parent p ON c.parent_id = p.id AND c.parent_seq = p.seq',
+      summary: 'Fixed repair candidate.',
+    });
+    expect(responsesParse).toHaveBeenCalledTimes(2);
+    expect(checkSql).toHaveBeenCalledTimes(2);
+
+    const repairRetryPrompt = responsesParse.mock.calls[1][0].input as string;
+    expect(repairRetryPrompt).toContain('Failure stage: sql_validation');
+    expect(repairRetryPrompt).toContain(
+      'Failure message: SQL_UNKNOWN_COLUMN:spider_meta.child.parentid',
+    );
+    expect(repairRetryPrompt).toContain(
+      'The previous SQL failed deterministic constraint checks.',
+    );
+    expect(repairRetryPrompt).toContain(
+      '[FK_COMPOSITE_PARTIAL_JOIN] Composite FK missing one key pair.',
+    );
+  });
+
   it('throws when the Responses API does not return parsed output', async () => {
     const { service } = createService({
       responsesParse: jest.fn().mockResolvedValue({
